@@ -1,0 +1,9 @@
+{$DOMAIN} {
+	@public path /health /webhooks/* /media/*
+	handle @public {
+		reverse_proxy app:3000
+	}
+	handle {
+		respond 404
+	}
+}

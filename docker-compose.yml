@@ -1,0 +1,68 @@
+name: amo-telegram
+
+x-app: &app
+  build: .
+  image: amo-telegram
+  env_file: .env
+  logging: &logging
+    driver: json-file
+    options: { max-size: 10m, max-file: "5" }
+
+x-app-env: &app-env
+  PORT: "3000"
+  DATABASE_URL: postgres://amo:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD kerak}@db:5432/amo
+  PUBLIC_BASE_URL: https://${DOMAIN:?DOMAIN kerak}
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: amo
+      POSTGRES_DB: amo
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD kerak}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U amo -d amo"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    logging: *logging
+
+  migrate:
+    <<: *app
+    environment: *app-env
+    command: ["node", "dist/cli/migrate.js"]
+    healthcheck: { disable: true }
+    depends_on:
+      db: { condition: service_healthy }
+
+  app:
+    <<: *app
+    environment: *app-env
+    restart: unless-stopped
+    init: true
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  # Tashqariga faqat Caddy ochiq: baza va ilova portlari chiqarilmagan.
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      DOMAIN: ${DOMAIN:?DOMAIN kerak}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on: [app]
+    logging: *logging
+
+volumes:
+  db-data:
+  caddy-data:
+  caddy-config:
