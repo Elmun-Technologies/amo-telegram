@@ -2,7 +2,7 @@ import { parseArgs } from 'node:util';
 import { loadDatabaseUrl } from '../config/config.js';
 import { createDatabase } from '../database/database.js';
 import { allowAccount, blockAccount, listAccounts } from '../telegram/accounts.js';
-import { run, UsageError } from './run.js';
+import { positiveId, run, UsageError } from './run.js';
 
 const USAGE = `Lichkalar ruxsat ro'yxati:
   account allow --telegram-id ID --label "Sotuv 1" [--subdomain mycompany]
@@ -18,13 +18,13 @@ run(async () => {
       case 'allow': {
         const subdomain = values.subdomain ?? process.env['AMO_SUBDOMAIN'];
         if (!values.label || !subdomain) throw new UsageError(USAGE);
-        const telegramUserId = telegramId(values['telegram-id']);
+        const telegramUserId = positiveId(values['telegram-id'], USAGE);
         await allowAccount(db, { subdomain, telegramUserId, label: values.label });
         console.log(`Ruxsat berildi: ${telegramUserId}`);
         break;
       }
       case 'block': {
-        const telegramUserId = telegramId(values['telegram-id']);
+        const telegramUserId = positiveId(values['telegram-id'], USAGE);
         const found = await blockAccount(db, telegramUserId);
         if (!found) throw new UsageError(`Ro'yxatda yo'q: ${telegramUserId}`);
         console.log(`Bloklandi: ${telegramUserId}`);
@@ -54,10 +54,4 @@ function parse() {
   } catch {
     throw new UsageError(USAGE);
   }
-}
-
-function telegramId(value: string | undefined): number {
-  const id = Number(value);
-  if (!Number.isSafeInteger(id) || id <= 0) throw new UsageError(USAGE);
-  return id;
 }

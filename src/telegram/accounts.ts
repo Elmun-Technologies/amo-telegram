@@ -62,6 +62,7 @@ export async function listAccounts(db: Kysely<Database>) {
       join.onRef('c.telegram_account_id', '=', 'a.id').on('c.is_enabled', '=', true),
     )
     .select(['a.telegram_user_id', 'a.label', 't.amo_subdomain', 'a.is_allowed'])
+    .select(['a.amo_user_id', 'a.amo_source_id'])
     .select((eb) => [
       eb('c.id', 'is not', null).as('connected'),
       eb.fn.coalesce('c.can_reply', eb.val(false)).as('can_reply'),

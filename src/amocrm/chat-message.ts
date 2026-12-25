@@ -1,3 +1,4 @@
+import { type AmoFileType, fileInfo, isTransferable } from '../media/file-info.js';
 import type { MessageContent } from '../telegram/message.js';
 
 export interface ChatParticipant {
@@ -7,6 +8,17 @@ export interface ChatParticipant {
   profile_link?: string;
 }
 
+export type ChatMessageBody =
+  | { type: 'text'; text: string }
+  | {
+      type: AmoFileType;
+      text: string;
+      media: string;
+      file_name: string;
+      file_size: number;
+      media_duration?: number;
+    };
+
 export interface ChatEvent {
   event_type: 'new_message' | 'edit_message';
   payload: {
@@ -14,8 +26,9 @@ export interface ChatEvent {
     msec_timestamp: number;
     msgid: string;
     conversation_id: string;
-    message: { type: 'text'; text: string };
+    message: ChatMessageBody;
     silent?: boolean;
+    source?: { external_id: string };
     sender?: ChatParticipant;
     receiver?: ChatParticipant;
   };
@@ -29,53 +42,69 @@ export interface TelegramChat {
 }
 
 export interface OutgoingChatMessage {
-  account: { id: number; label: string; managerAmojoId: string | null };
+  account: { id: number; label: string; managerAmojoId: string | null; hasSource: boolean };
   chat: TelegramChat;
   messageId: number;
   sentAt: Date;
   content: MessageContent;
+  /** Faylga imzoli havola. Fayl bo'lmasa, ishlatilmaydi. */
+  mediaUrl: string;
   author: 'client' | 'manager' | 'bot';
   /** Kanal botining ID'si: menejer aniqlanmaganda xabar uning nomidan boradi. */
   botId: string;
   silent: boolean;
 }
 
-/** Fayllarning o'zi 5-bosqichda yuboriladi, hozircha turi va izohi boradi. */
-const FILE_LABELS: Record<string, string> = {
-  photo: 'rasm',
-  video: 'video',
-  animation: 'GIF',
-  document: 'fayl',
-  audio: 'audio',
-  voice: 'ovozli xabar',
-  video_note: 'video xabar',
-};
+type MessageCore = Pick<
+  OutgoingChatMessage,
+  'account' | 'chat' | 'messageId' | 'sentAt' | 'content' | 'mediaUrl'
+>;
 
-export function chatText({ type, text, file }: MessageContent): string {
-  if (!file) return text;
-  const label = [FILE_LABELS[type] ?? type, file.file_name].filter(Boolean).join(': ');
-  return [`[${label}]`, text].filter(Boolean).join(' ');
+/** Uzatib bo'lmaydigan fayl jim yo'qolmaydi: o'rniga "[video: nomi, Telegram'da ko'ring]" boradi. */
+export function messageBody(
+  { type, text, file }: MessageContent,
+  messageId: number,
+  mediaUrl: string,
+): ChatMessageBody {
+  if (!file) return { type: 'text', text };
+  const { amoType, label, name } = fileInfo(type, file, messageId);
+  if (!isTransferable(file)) {
+    const title = [label, file.file_name].filter(Boolean).join(': ');
+    return { type: 'text', text: [`[${title}, Telegram'da ko'ring]`, text].filter(Boolean).join(' ') };
+  }
+  return {
+    type: amoType,
+    text,
+    media: mediaUrl,
+    file_name: name,
+    file_size: file.file_size,
+    ...(file.duration === undefined ? {} : { media_duration: file.duration }),
+  };
 }
 
 export function newMessage(input: OutgoingChatMessage): ChatEvent {
   const client = clientOf(input.chat);
   const event = baseEvent('new_message', input);
   event.payload.silent = input.silent;
+  if (input.account.hasSource) {
+    event.payload.source = { external_id: sourceIdOf(input.account.id) };
+  }
   event.payload.sender = input.author === 'client' ? client : staffOf(input);
   // Kiruvchi xabarda receiver yuborilmaydi: amoCRM yo'nalishni shundan ajratadi.
   if (input.author !== 'client') event.payload.receiver = client;
   return event;
 }
 
-export function editMessage(
-  input: Pick<OutgoingChatMessage, 'account' | 'chat' | 'messageId' | 'sentAt' | 'content'>,
-): ChatEvent {
+export function editMessage(input: MessageCore): ChatEvent {
   return baseEvent('edit_message', input);
 }
 
 /** Suhbatning amoCRM'ga beriladigan ID'si (CLAUDE.md, "Identifikatorlar"). */
 export const conversationIdOf = (accountId: number, chatId: number): string =>
   `tg-${accountId}-${chatId}`;
+
+/** Lichkaning amoCRM'dagi manbasi (Sources API `external_id`). */
+export const sourceIdOf = (accountId: number): string => `tg-${accountId}`;
 
 export function parseConversationId(
   id: string | undefined,
@@ -84,10 +113,7 @@ export function parseConversationId(
   return match ? { accountId: Number(match[1]), chatId: Number(match[2]) } : undefined;
 }
 
-function baseEvent(
-  type: ChatEvent['event_type'],
-  input: Pick<OutgoingChatMessage, 'account' | 'chat' | 'messageId' | 'sentAt' | 'content'>,
-): ChatEvent {
+function baseEvent(type: ChatEvent['event_type'], input: MessageCore): ChatEvent {
   const seconds = Math.floor(input.sentAt.getTime() / 1000);
   const conversationId = conversationIdOf(input.account.id, input.chat.id);
   return {
@@ -98,7 +124,7 @@ function baseEvent(
       msec_timestamp: seconds * 1000 + (input.messageId % 1000),
       msgid: `${conversationId}-${input.messageId}`,
       conversation_id: conversationId,
-      message: { type: 'text', text: chatText(input.content) },
+      message: messageBody(input.content, input.messageId, input.mediaUrl),
     },
   };
 }

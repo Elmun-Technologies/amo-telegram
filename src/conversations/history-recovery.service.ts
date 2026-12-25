@@ -11,6 +11,7 @@ import { AmoWebhookService } from '../amocrm/amo-webhook.service.js';
 import { AMO_CHAT, type AmoChat } from '../amocrm/chat-api.js';
 import { DATABASE } from '../database/database.js';
 import type { Database } from '../database/schema.js';
+import { PeriodicTask } from '../scheduling/periodic-task.js';
 
 const INTERVAL_MS = 5 * 60_000;
 const ACTIVE_SINCE = sql<Date>`now() - interval '3 days'`;
@@ -24,9 +25,11 @@ const MAX_CONSECUTIVE_ERRORS = 3;
 @Injectable()
 export class HistoryRecoveryService implements OnApplicationBootstrap, BeforeApplicationShutdown {
   private readonly logger = new Logger(HistoryRecoveryService.name);
-  private timer: NodeJS.Timeout | undefined;
-  private stopped = false;
-  private running: Promise<void> = Promise.resolve();
+  private readonly task = new PeriodicTask(
+    () => this.recover(),
+    INTERVAL_MS,
+    (error) => this.logger.error(`Tarixni solishtirib bo'lmadi: ${describe(error)}`),
+  );
 
   constructor(
     @Inject(DATABASE) private readonly db: Kysely<Database>,
@@ -35,23 +38,11 @@ export class HistoryRecoveryService implements OnApplicationBootstrap, BeforeApp
   ) {}
 
   onApplicationBootstrap(): void {
-    this.running = this.run();
+    this.task.start();
   }
 
   async beforeApplicationShutdown(): Promise<void> {
-    this.stopped = true;
-    clearTimeout(this.timer);
-    await this.running;
-  }
-
-  private async run(): Promise<void> {
-    try {
-      await this.recover();
-    } catch (error) {
-      this.logger.error(`Tarixni solishtirib bo'lmadi: ${describe(error)}`);
-    }
-    if (this.stopped) return;
-    this.timer = setTimeout(() => (this.running = this.run()), INTERVAL_MS);
+    await this.task.stop();
   }
 
   private async recover(): Promise<void> {
@@ -66,7 +57,7 @@ export class HistoryRecoveryService implements OnApplicationBootstrap, BeforeApp
 
     let errors = 0;
     for (const { id, tenant_id, amo_chat_id, created_at, amo_scope_id } of conversations) {
-      if (this.stopped) return;
+      if (this.task.stopped) return;
       try {
         const history = await this.amo.getHistory(amo_scope_id, amo_chat_id!);
         // Bazamizdagi suhbatdan oldingi xabarlar bizga tegishli emas.

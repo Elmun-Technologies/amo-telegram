@@ -384,7 +384,7 @@ describe('yetmagan javob', () => {
 
   it("yuborib bo'lmaydigan holatlar Telegram'ga so'rovsiz tushuntiriladi", async () => {
     const { connection, reply } = await conversation();
-    await postHook(reply({ type: 'picture', media: 'https://amojo.amocrm.ru/a.jpg' }));
+    await postHook(reply({ type: 'contact', text: '' }));
     await postHook(reply({}, { timestamp: nowSeconds() - 7_200 }));
     await waitStatuses(2);
     await connection(false);
@@ -399,7 +399,7 @@ describe('yetmagan javob', () => {
     await waitStatuses(5);
     expect(sentTexts()).toEqual([]);
     const errors = amo.statuses.map((s) => String(s.body['error']));
-    ['Fayl', 'kechikib', 'ulanmagan', 'huquqi', "birinchi bo'lib"].forEach((part) =>
+    ['Bu turdagi', 'kechikib', 'ulanmagan', 'huquqi', "birinchi bo'lib"].forEach((part) =>
       expect(errors.some((error) => error.includes(part))).toBe(true),
     );
   });

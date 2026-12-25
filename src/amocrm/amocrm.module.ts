@@ -3,6 +3,7 @@ import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { AmoWebhookController } from './amo-webhook.controller.js';
 import { AmoWebhookService } from './amo-webhook.service.js';
 import { AMO_CHAT, type AmoChat, AmoChatApi, MockAmoChat } from './chat-api.js';
+import { AMO_REST, AmoRestApi } from './rest-api.js';
 
 @Module({
   controllers: [AmoWebhookController],
@@ -20,7 +21,15 @@ import { AMO_CHAT, type AmoChat, AmoChatApi, MockAmoChat } from './chat-api.js';
             })
           : new MockAmoChat(),
     },
+    {
+      provide: AMO_REST,
+      inject: [APP_CONFIG],
+      useFactory: (config: AppConfig): AmoRestApi | null =>
+        config.AMO_MODE === 'live'
+          ? new AmoRestApi(config.AMO_SUBDOMAIN, config.AMO_ACCESS_TOKEN)
+          : null,
+    },
   ],
-  exports: [AMO_CHAT, AmoWebhookService],
+  exports: [AMO_CHAT, AMO_REST, AmoWebhookService],
 })
 export class AmocrmModule {}

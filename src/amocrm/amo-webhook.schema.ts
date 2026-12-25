@@ -17,6 +17,7 @@ export const replySchema = z.object({
     type: z.string(),
     text: optionalText,
     media: optionalText,
+    file_name: optionalText,
     // Tugmalar o'qilmasa ham matn yetib borishi kerak.
     markup: z.object({ buttons }).optional().catch(undefined),
   }),

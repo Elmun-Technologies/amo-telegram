@@ -50,7 +50,9 @@ export type ExhaustedHandler<Q extends QueueName> = (
 
 /** Shuncha urinishdan keyin ish dead_letters ga o'tadi (~15 daqiqa). */
 export const MAX_ATTEMPTS = 10;
-const STALE_WORKER_MS = 60_000;
+/** Fayl yuborish (yuklab olish + yuborish) shu vaqtga sig'adi. */
+const JOB_TIMEOUT_SECONDS = 180;
+const STALE_WORKER_MS = JOB_TIMEOUT_SECONDS * 1000;
 
 @Injectable()
 export class QueueService implements OnModuleInit, BeforeApplicationShutdown {
@@ -77,7 +79,7 @@ export class QueueService implements OnModuleInit, BeforeApplicationShutdown {
         retryDelay: 2,
         retryBackoff: true,
         retryDelayMax: 300,
-        expireInSeconds: 120,
+        expireInSeconds: JOB_TIMEOUT_SECONDS,
         deleteAfterSeconds: 86_400,
       });
     }

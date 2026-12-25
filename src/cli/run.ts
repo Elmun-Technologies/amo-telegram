@@ -10,3 +10,9 @@ export function run(main: () => Promise<void>): void {
 }
 
 export class UsageError extends Error {}
+
+export function positiveId(value: string | undefined, usage: string): number {
+  const id = Number(value);
+  if (!Number.isSafeInteger(id) || id <= 0) throw new UsageError(usage);
+  return id;
+}
