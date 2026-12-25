@@ -6,6 +6,9 @@ export type SendFailure =
   | 'not_connected'
   | 'blocked'
   | 'too_long'
+  | 'caption_too_long'
+  | 'file_too_large'
+  | 'voice_forbidden'
   | 'rejected'
   | 'unknown';
 
@@ -28,6 +31,9 @@ const REJECTIONS: Array<[RegExp, SendFailure]> = [
   [/business connection not found|BUSINESS_CONNECTION_INVALID/i, 'not_connected'],
   [/blocked by the user|USER_IS_BLOCKED/, 'blocked'],
   [/message is too long|MESSAGE_TOO_LONG/, 'too_long'],
+  [/caption is too long|MEDIA_CAPTION_TOO_LONG/, 'caption_too_long'],
+  [/Request Entity Too Large/i, 'file_too_large'],
+  [/VOICE_MESSAGES_FORBIDDEN/, 'voice_forbidden'],
 ];
 
 /** Idempotentlik kaliti yo'q: natijasi noaniq so'rov hech qachon `retry` bo'lmaydi. */

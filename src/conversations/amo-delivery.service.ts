@@ -5,6 +5,7 @@ import { editMessage, newMessage } from '../amocrm/chat-message.js';
 import { Encryption } from '../crypto/encryption.js';
 import { DATABASE } from '../database/database.js';
 import type { Database } from '../database/schema.js';
+import { MediaLinks } from '../media/media-links.js';
 import { AMO_CHATS, type BaseJob, QueueService } from '../queue/queue.service.js';
 import type { MessageContent } from '../telegram/message.js';
 import type { TelegramMessage } from '../telegram/telegram.schema.js';
@@ -20,6 +21,7 @@ export class AmoDeliveryService {
     @Inject(Encryption) private readonly encryption: Encryption,
     @Inject(AMO_CHAT) private readonly amo: AmoChat,
     @Inject(QueueService) private readonly queue: QueueService,
+    @Inject(MediaLinks) private readonly links: MediaLinks,
   ) {}
 
   /** Saqlangan xabarni amoCRM'ga yuboradi. Takror chaqirilsa, yetkazilgan xabar qayta ketmaydi. */
@@ -34,7 +36,12 @@ export class AmoDeliveryService {
     if (isEdit && row.edited_at?.getTime() !== source.edit_date! * 1000) return;
 
     const message = {
-      account: { id: row.account_id, label: row.label, managerAmojoId: row.amojo_user_id },
+      account: {
+        id: row.account_id,
+        label: row.label,
+        managerAmojoId: row.amojo_user_id,
+        hasSource: row.amo_source_id !== null,
+      },
       chat: source.chat,
       messageId: source.message_id,
       sentAt: row.sent_at,
@@ -42,6 +49,7 @@ export class AmoDeliveryService {
         ...(this.encryption.decryptJson(row.content_enc!) as Omit<MessageContent, 'type'>),
         type: row.type,
       },
+      mediaUrl: this.links.create(id),
     };
     if (delivered) {
       await this.amo.send(row.amo_scope_id, editMessage(message));
@@ -88,7 +96,7 @@ export class AmoDeliveryService {
       .innerJoin('tenants as t', 't.id', 'm.tenant_id')
       .select(['m.origin', 'm.status', 'm.sent_at', 'm.edited_at', 'm.content_enc'])
       .select(['m.type', 'm.conversation_id', 'c.amo_chat_id', 'a.id as account_id', 'a.label'])
-      .select(['a.amojo_user_id', 't.amo_scope_id'])
+      .select(['a.amojo_user_id', 'a.amo_source_id', 't.amo_scope_id'])
       .where('m.id', '=', id)
       .executeTakeFirstOrThrow();
   }

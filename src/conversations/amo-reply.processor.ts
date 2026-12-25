@@ -1,14 +1,15 @@
 import { Inject, Injectable, Logger, type OnApplicationBootstrap } from '@nestjs/common';
 import { type Kysely, sql, type Transaction } from 'kysely';
 import { type AmoReply, replySchema, replyText } from '../amocrm/amo-webhook.schema.js';
-import { chatText, parseConversationId } from '../amocrm/chat-message.js';
+import { messageBody, parseConversationId } from '../amocrm/chat-message.js';
 import { Encryption } from '../crypto/encryption.js';
 import { DATABASE } from '../database/database.js';
 import type { Database, MessageStatus } from '../database/schema.js';
+import { AmoFiles, FileRejectedError } from '../media/amo-files.js';
 import { AMO_EVENTS, AMO_STATUSES, type BaseJob, QueueService } from '../queue/queue.service.js';
 import type { MessageContent } from '../telegram/message.js';
 import { classifySendError } from '../telegram/send-failure.js';
-import { TelegramApi, TelegramApiError } from '../telegram/telegram-api.js';
+import { type OutgoingFile, TelegramApi, TelegramApiError } from '../telegram/telegram-api.js';
 import { FAILURE_TEXTS, type ReplyFailure } from './reply-failure.js';
 
 /** Bundan eski javob yuborilmaydi: suhbat o'zgarib ketgan bo'lishi mumkin. */
@@ -30,6 +31,7 @@ export class AmoReplyProcessor implements OnApplicationBootstrap {
     @Inject(Encryption) private readonly encryption: Encryption,
     @Inject(QueueService) private readonly queue: QueueService,
     @Inject(TelegramApi) private readonly telegram: TelegramApi,
+    @Inject(AmoFiles) private readonly files: AmoFiles,
   ) {}
 
   async onApplicationBootstrap(): Promise<void> {
@@ -63,23 +65,34 @@ export class AmoReplyProcessor implements OnApplicationBootstrap {
 
     const failure = precheck(conversation, reply);
     if (failure) return this.finish(job, failure, message.id);
-    await this.send(job, conversation, message.id, replyText(reply));
+    await this.send(job, conversation, message.id, reply);
   }
 
   private async send(
     job: BaseJob,
     { id, connection_id, chat_id }: Conversation,
     messageId: number,
-    text: string,
+    reply: AmoReply,
   ): Promise<void> {
     if ((this.pausedUntil.get(id) ?? 0) > Date.now()) throw new Error('Telegram cheklovi tugamagan');
     this.pausedUntil.delete(id);
+
+    const text = replyText(reply);
+    let file: OutgoingFile | undefined;
+    try {
+      file = await this.fetchFile(reply, text);
+    } catch (error) {
+      if (error instanceof FileRejectedError) return this.finish(job, error.reason, messageId);
+      throw error;
+    }
 
     // So'rovdan oldin yoziladi: jarayon shu yerda o'chsa, keyingi urinish xabarni takrorlamaydi.
     await this.setStatus(messageId, 'unknown');
     let telegramMessageId: number;
     try {
-      telegramMessageId = await this.telegram.sendBusinessMessage(connection_id!, chat_id, text);
+      telegramMessageId = file
+        ? await this.telegram.sendBusinessFile(connection_id!, chat_id, file)
+        : await this.telegram.sendBusinessMessage(connection_id!, chat_id, text);
     } catch (error) {
       const failure = classifySendError(error);
       if (failure === 'retry') {
@@ -96,6 +109,16 @@ export class AmoReplyProcessor implements OnApplicationBootstrap {
       return this.finish(job, failure, messageId);
     }
     await this.finish(job, null, messageId, telegramMessageId);
+  }
+
+  /** Mijozga hali hech narsa ketmagan: bu yerdagi xato bemalol qayta uriniladi. */
+  private async fetchFile(
+    { message }: AmoReply,
+    caption: string,
+  ): Promise<OutgoingFile | undefined> {
+    if (!message.media) return undefined;
+    const data = await this.files.download(message.media);
+    return { type: message.type, name: fileName(message.file_name, message.media), data, caption };
   }
 
   /** Natija, hodisaning bajarilgani va amoCRM'ga status yuborish ishi birga saqlanadi. */
@@ -214,18 +237,19 @@ export class AmoReplyProcessor implements OnApplicationBootstrap {
 
     const inFlight = await this.db
       .selectFrom('messages')
-      .select(['type', 'content_enc'])
+      .select(['type', 'content_enc', 'telegram_message_id'])
       .where('conversation_id', '=', conversationId)
       .where('origin', '=', 'phone')
       .where('status', '=', 'pending')
       .where('created_at', '>', ECHO_WINDOW)
       .execute();
-    const texts = inFlight.map(({ type, content_enc }) => {
+    const isSame = inFlight.some(({ type, content_enc, telegram_message_id }) => {
       const content = this.encryption.decryptJson(content_enc!) as Omit<MessageContent, 'type'>;
-      return chatText({ ...content, type });
+      const sent = messageBody({ ...content, type }, telegram_message_id!, '');
+      return sent.type === reply.message.type && sent.text === (reply.message.text ?? '');
     });
-    if (texts.includes(reply.message.text ?? '')) {
-      throw new Error("Shu matnli xabar hozir amoCRM'ga yuborilmoqda, natijasi kutilmoqda");
+    if (isSame) {
+      throw new Error("Shunday xabar hozir amoCRM'ga yuborilmoqda, natijasi kutilmoqda");
     }
     return false;
   }
@@ -269,7 +293,7 @@ export class AmoReplyProcessor implements OnApplicationBootstrap {
 function precheck(conversation: Conversation, reply: AmoReply): ReplyFailure | undefined {
   if (!conversation.is_allowed || !conversation.connection_id) return 'not_connected';
   if (!conversation.can_reply) return 'no_reply_right';
-  if (reply.message.media || !replyText(reply)) return 'unsupported';
+  if (!reply.message.media && !replyText(reply)) return 'unsupported';
   if (Date.now() - reply.timestamp * 1000 > REPLY_MAX_AGE_MS) return 'stale';
   return undefined;
 }
@@ -277,4 +301,9 @@ function precheck(conversation: Conversation, reply: AmoReply): ReplyFailure | u
 function finalStatus(failure: ReplyFailure | null): MessageStatus {
   if (!failure) return 'delivered';
   return failure === 'unknown' ? 'unknown' : 'failed';
+}
+
+/** Nom hook'da bo'lmasligi mumkin, unda havoladan olinadi: Telegram turini kengaytmadan aniqlaydi. */
+function fileName(name: string | undefined, link: string): string {
+  return name ?? (URL.parse(link)?.pathname.split('/').at(-1) || 'fayl');
 }
