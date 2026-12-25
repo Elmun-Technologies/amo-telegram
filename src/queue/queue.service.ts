@@ -10,18 +10,43 @@ import { fromKysely, type JobWithMetadata, PgBoss } from 'pg-boss';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE } from '../database/database.js';
 import type { Database } from '../database/schema.js';
+import { PermanentError } from './permanent-error.js';
 
 export const TELEGRAM_EVENTS = 'telegram-events';
-const QUEUES = [TELEGRAM_EVENTS] as const;
-export type QueueName = (typeof QUEUES)[number];
+export const AMO_EVENTS = 'amocrm-events';
+/** Javob natijasini amoCRM'ga bildirish. */
+export const AMO_STATUSES = 'amocrm-statuses';
+/** Suhbatning amoCRM chat ID'sini olish. */
+export const AMO_CHATS = 'amocrm-chats';
 
-export interface EventJob {
+export interface BaseJob {
   tenantId: number;
-  accountId: number;
   eventId: number;
 }
 
-export type JobHandler = (job: EventJob) => Promise<void>;
+export interface QueueJobs {
+  [TELEGRAM_EVENTS]: BaseJob & { accountId: number };
+  [AMO_EVENTS]: BaseJob;
+  [AMO_STATUSES]: BaseJob & { error: string | null };
+  [AMO_CHATS]: BaseJob & { conversationId: number };
+}
+export type QueueName = keyof QueueJobs;
+
+/** Bir vaqtda nechta ish va bo'sh navbat necha soniyada tekshiriladi. */
+const QUEUES: Record<QueueName, { concurrency: number; pollingSeconds: number }> = {
+  [TELEGRAM_EVENTS]: { concurrency: 4, pollingSeconds: 0.5 },
+  [AMO_EVENTS]: { concurrency: 4, pollingSeconds: 0.5 },
+  [AMO_STATUSES]: { concurrency: 2, pollingSeconds: 1 },
+  [AMO_CHATS]: { concurrency: 1, pollingSeconds: 5 },
+};
+const QUEUE_NAMES = Object.keys(QUEUES) as QueueName[];
+
+export type JobHandler<Q extends QueueName> = (job: QueueJobs[Q]) => Promise<void>;
+/** Urinishlar tugaganda dead_letters yozuvi bilan bitta tranzaksiyada chaqiriladi. */
+export type ExhaustedHandler<Q extends QueueName> = (
+  trx: Transaction<Database>,
+  job: QueueJobs[Q],
+) => Promise<void>;
 
 /** Shuncha urinishdan keyin ish dead_letters ga o'tadi (~15 daqiqa). */
 export const MAX_ATTEMPTS = 10;
@@ -43,7 +68,7 @@ export class QueueService implements OnModuleInit, BeforeApplicationShutdown {
 
   async onModuleInit(): Promise<void> {
     await this.boss.start();
-    for (const name of QUEUES) {
+    for (const name of QUEUE_NAMES) {
       await this.boss.createQueue(name, {
         policy: 'key_strict_fifo',
         // Urinishlarni o'zimiz sanaymiz (runJob). pg-boss ishni hech qachon `failed` qilmasin:
@@ -63,47 +88,58 @@ export class QueueService implements OnModuleInit, BeforeApplicationShutdown {
   }
 
   /** Ish faqat berilgan tranzaksiya bilan birga saqlanadi. Bir kalitdagi ishlar ketma-ket bajariladi. */
-  async enqueue(
+  async enqueue<Q extends QueueName>(
     trx: Transaction<Database>,
-    queue: QueueName,
-    conversationKey: string,
-    job: EventJob,
+    queue: Q,
+    key: string,
+    job: QueueJobs[Q],
+    delaySeconds = 0,
   ): Promise<void> {
-    await this.boss.send(queue, job, { singletonKey: conversationKey, db: fromKysely(trx) });
+    await this.boss.send(queue, job, {
+      singletonKey: key,
+      startAfter: delaySeconds,
+      db: fromKysely(trx),
+    });
   }
 
-  async work(queue: QueueName, handler: JobHandler): Promise<void> {
+  async work<Q extends QueueName>(
+    queue: Q,
+    handler: JobHandler<Q>,
+    onExhausted?: ExhaustedHandler<Q>,
+  ): Promise<void> {
     await this.boss.work(
       queue,
       {
         includeMetadata: true,
-        localConcurrency: 4,
-        pollingIntervalSeconds: 0.5,
+        localConcurrency: QUEUES[queue].concurrency,
+        pollingIntervalSeconds: QUEUES[queue].pollingSeconds,
         // Ish topilgan bo'lsa, keyingisi kutmasdan olinadi: ketma-ket xabarlar sekinlashmaydi.
         burstWhenBatchFull: true,
       },
-      async (jobs: JobWithMetadata<EventJob>[]) => {
-        for (const job of jobs) await this.runJob(queue, job, handler);
+      async (jobs: JobWithMetadata<QueueJobs[Q]>[]) => {
+        for (const job of jobs) await this.runJob(queue, job, handler, onExhausted);
       },
     );
   }
 
-  /** Ishlovchilar navbatni o'qiyaptimi. */
+  /** Har bir navbatni o'qiyotgan ishlovchi bormi. */
   isWorking(): boolean {
     const now = Date.now();
-    return this.boss
+    const alive = this.boss
       .getWipData()
-      .some((worker) => now - (worker.lastFetchedOn ?? worker.createdOn) < STALE_WORKER_MS);
+      .filter((worker) => now - (worker.lastFetchedOn ?? worker.createdOn) < STALE_WORKER_MS);
+    return QUEUE_NAMES.every((name) => alive.some((worker) => worker.name === name));
   }
 
-  private async runJob(
-    queue: QueueName,
-    job: JobWithMetadata<EventJob>,
-    handler: JobHandler,
+  private async runJob<Q extends QueueName>(
+    queue: Q,
+    job: JobWithMetadata<QueueJobs[Q]>,
+    handler: JobHandler<Q>,
+    onExhausted: ExhaustedHandler<Q> | undefined,
   ): Promise<void> {
     // Bu yerga faqat oxirgi urinishda jarayon o'chib qolgan bo'lsa yetib kelinadi.
     if (job.retryCount >= MAX_ATTEMPTS) {
-      return this.bury(queue, job, 'Jarayon ish tugamasdan to\'xtagan');
+      return this.bury(queue, job, 'Jarayon ish tugamasdan to\'xtagan', onExhausted);
     }
     try {
       await handler(job.data);
@@ -113,29 +149,35 @@ export class QueueService implements OnModuleInit, BeforeApplicationShutdown {
       this.logger.warn(
         `${queue}: event=${job.data.eventId} urinish ${attempt}/${MAX_ATTEMPTS}: ${reason}`,
       );
-      if (attempt >= MAX_ATTEMPTS) return this.bury(queue, job, reason);
+      if (error instanceof PermanentError || attempt >= MAX_ATTEMPTS) {
+        return this.bury(queue, job, reason, onExhausted);
+      }
       // Asl xato obyektida qo'shimcha maydonlar bo'lishi mumkin, pg-boss ularni bazaga yozadi.
       throw new Error(reason);
     }
   }
 
-  private async bury(
-    queue: QueueName,
-    job: JobWithMetadata<EventJob>,
+  private async bury<Q extends QueueName>(
+    queue: Q,
+    job: JobWithMetadata<QueueJobs[Q]>,
     reason: string,
+    onExhausted: ExhaustedHandler<Q> | undefined,
   ): Promise<void> {
-    await this.db
-      .insertInto('dead_letters')
-      .values({
-        tenant_id: job.data.tenantId,
-        queue,
-        inbound_event_id: job.data.eventId,
-        message_id: null,
-        reason,
-        attempts: Math.min(job.retryCount + 1, MAX_ATTEMPTS),
-        requeued_at: null,
-      })
-      .execute();
+    await this.db.transaction().execute(async (trx) => {
+      await trx
+        .insertInto('dead_letters')
+        .values({
+          tenant_id: job.data.tenantId,
+          queue,
+          inbound_event_id: job.data.eventId,
+          message_id: null,
+          reason,
+          attempts: Math.min(job.retryCount + 1, MAX_ATTEMPTS),
+          requeued_at: null,
+        })
+        .execute();
+      await onExhausted?.(trx, job.data);
+    });
     this.logger.error(`${queue}: event=${job.data.eventId} dead_letters ga o'tdi`);
   }
 }

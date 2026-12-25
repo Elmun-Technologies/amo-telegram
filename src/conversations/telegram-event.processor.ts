@@ -3,9 +3,10 @@ import { type Kysely, sql, type Transaction } from 'kysely';
 import { Encryption } from '../crypto/encryption.js';
 import { DATABASE } from '../database/database.js';
 import type { Database } from '../database/schema.js';
-import { type EventJob, QueueService, TELEGRAM_EVENTS } from '../queue/queue.service.js';
+import { type QueueJobs, QueueService, TELEGRAM_EVENTS } from '../queue/queue.service.js';
 import { detectSender, extractContent } from '../telegram/message.js';
 import { type TelegramMessage, updateSchema } from '../telegram/telegram.schema.js';
+import { AmoDeliveryService } from './amo-delivery.service.js';
 
 interface Scope {
   tenantId: number;
@@ -19,6 +20,7 @@ export class TelegramEventProcessor implements OnApplicationBootstrap {
     @Inject(DATABASE) private readonly db: Kysely<Database>,
     @Inject(Encryption) private readonly encryption: Encryption,
     @Inject(QueueService) private readonly queue: QueueService,
+    @Inject(AmoDeliveryService) private readonly amo: AmoDeliveryService,
   ) {}
 
   async onApplicationBootstrap(): Promise<void> {
@@ -26,7 +28,7 @@ export class TelegramEventProcessor implements OnApplicationBootstrap {
   }
 
   /** Qayta chaqirilsa ham natija bir xil: navbat ishni ikki marta berishi mumkin. */
-  async process(job: EventJob): Promise<void> {
+  async process(job: QueueJobs[typeof TELEGRAM_EVENTS]): Promise<void> {
     const event = await this.db
       .selectFrom('inbound_events')
       .select(['payload_enc', 'processed_at'])
@@ -43,26 +45,31 @@ export class TelegramEventProcessor implements OnApplicationBootstrap {
       .executeTakeFirstOrThrow();
     const scope: Scope = { tenantId: job.tenantId, accountId: job.accountId, ownerId };
 
-    await this.db.transaction().execute(async (trx) => {
-      const message = update.business_message ?? update.edited_business_message;
-      if (message) await this.saveMessage(trx, scope, message);
-      const deleted = update.deleted_business_messages;
-      if (deleted) await this.markDeleted(trx, scope, deleted.chat.id, deleted.message_ids);
-      await trx
-        .updateTable('inbound_events')
-        .set({ processed_at: sql`now()` })
-        .where('id', '=', job.eventId)
-        .execute();
-    });
+    const message = update.business_message ?? update.edited_business_message;
+    if (message) {
+      const id = await this.db.transaction().execute((trx) => this.saveMessage(trx, scope, message));
+      // Tranzaksiyadan tashqarida: tashqi so'rov paytida baza ulanishi band turmaydi.
+      if (id !== undefined) await this.amo.deliver(id, message, job);
+    }
+    // amoCRM'dagi nusxa ataylab o'chirilmaydi.
+    const deleted = update.deleted_business_messages;
+    if (deleted) await this.markDeleted(scope, deleted.chat.id, deleted.message_ids);
+
+    await this.db
+      .updateTable('inbound_events')
+      .set({ processed_at: sql`now()` })
+      .where('id', '=', job.eventId)
+      .execute();
   }
 
+  /** @returns xabar ID'si. O'zimiz yuborgan xabar bo'lsa, undefined */
   private async saveMessage(
     trx: Transaction<Database>,
     scope: Scope,
     message: TelegramMessage,
-  ): Promise<void> {
+  ): Promise<number | undefined> {
     const sender = detectSender(message, scope.ownerId);
-    if (sender === 'bot') return;
+    if (sender === 'bot') return undefined;
 
     const sentAt = new Date(message.date * 1000);
     const incomingAt = sender === 'client' ? sentAt : null;
@@ -113,16 +120,22 @@ export class TelegramEventProcessor implements OnApplicationBootstrap {
           .where(sql<boolean>`excluded.edited_at > coalesce(messages.edited_at, '-infinity')`),
       )
       .execute();
+    const saved = await trx
+      .selectFrom('messages')
+      .select('id')
+      .where('conversation_id', '=', conversation.id)
+      .where('telegram_message_id', '=', message.message_id)
+      .executeTakeFirstOrThrow();
+    return saved.id;
   }
 
   private async markDeleted(
-    trx: Transaction<Database>,
     scope: Scope,
     chatId: number,
     messageIds: number[],
   ): Promise<void> {
     if (messageIds.length === 0) return;
-    await trx
+    await this.db
       .updateTable('messages')
       .set({ deleted_at: sql`now()`, updated_at: sql`now()` })
       .where('telegram_message_id', 'in', messageIds)

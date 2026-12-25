@@ -21,7 +21,7 @@ beforeAll(async () => {
   const database = await newDatabase(cleanup);
   db = database.db;
   telegram = await startTelegramMock(cleanup);
-  app = await startApp(cleanup, database.url, telegram.url);
+  app = await startApp(cleanup, database.url, { telegramHost: telegram.url });
 });
 afterAll(() => cleanup.run());
 

@@ -13,7 +13,13 @@ export const businessConnectionSchema = z.object({
 });
 export type BusinessConnection = z.infer<typeof businessConnectionSchema>;
 
-const chat = z.object({ id, type: z.string() });
+const chat = z.object({
+  id,
+  type: z.string(),
+  first_name: z.string().optional(),
+  last_name: z.string().optional(),
+  username: z.string().optional(),
+});
 
 const file = z.object({
   file_id: z.string(),
@@ -34,6 +40,7 @@ export const messageSchema = z.looseObject({
   chat,
   from: user.optional(),
   sender_business_bot: user.optional(),
+  is_from_offline: z.boolean().optional(),
   text: z.string().optional(),
   caption: z.string().optional(),
   photo: z.array(file).optional(),

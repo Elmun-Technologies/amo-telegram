@@ -16,5 +16,6 @@ import { TelegramWebhookService } from './telegram-webhook.service.js';
     ConnectionService,
     TelegramWebhookService,
   ],
+  exports: [TelegramApi],
 })
 export class TelegramModule {}

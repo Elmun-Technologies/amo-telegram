@@ -18,6 +18,8 @@ const botSchema = z.object({
   can_connect_to_business: z.boolean().optional(),
 });
 
+const sentMessageSchema = z.object({ message_id: z.number() });
+
 const webhookInfoSchema = z.object({
   url: z.string(),
   pending_update_count: z.number(),
@@ -55,6 +57,16 @@ export class TelegramApi {
       business_connection_id: connectionId,
     });
     return businessConnectionSchema.parse(result);
+  }
+
+  /** Lichka egasi nomidan yuboradi. @returns yuborilgan xabar ID'si */
+  async sendBusinessMessage(connectionId: string, chatId: number, text: string): Promise<number> {
+    const result = await this.call('sendMessage', {
+      business_connection_id: connectionId,
+      chat_id: chatId,
+      text,
+    });
+    return sentMessageSchema.parse(result).message_id;
   }
 
   async setWebhook(params: {
