@@ -1,0 +1,212 @@
+# amo-telegram
+
+Loyihaning yagona bilim manbai. Arxitektura qarori o'zgarsa, shu fayl ham o'sha commit'da yangilanadi.
+
+## Maqsad
+
+Telegram shaxsiy yozishmalarini (lichka) Business bot orqali amoCRM bilan ikki tomonlama bog'lash. Menejer Telegram'ga kirmay, amoCRM'dan javob beradi. Telefondan yozilgan xabarlar ham amoCRM'ga tushadi.
+
+- Birinchi foydalanuvchi: `gulfflavouruz.amocrm.ru`, 2–3 ta lichka.
+- **Holat:** 1-bosqich (skelet) tugadi. Keyingisi: 2-bosqich, Telegram → baza.
+
+## Qilinmaydi
+
+- Userbot/MTProto, ommaviy xabar yuborish, eski yozishmalar importi.
+- Admin panel, billing, ro'yxatdan o'tish (`tenant_id` bor, xolos).
+- Egasining tasdig'isiz deploy, push yoki real mijozga xabar.
+
+## Ish tartibi
+
+Bosqichma-bosqich. Har bosqich oxirida: testlar, natija, commit xabari taklifi, to'xtash. Rasmiy hujjat topshiriqqa zid bo'lsa, hujjat ustun va bu egasiga aytiladi.
+
+| # | Bosqich | Tayyor bo'lish mezoni |
+|---|---|---|
+| 0 | Hujjatlar, reja, support arizasi, ikonka | Egasi tasdiqladi |
+| 1 | Skelet: Docker, baza, migratsiya, config, `/health`, `lead_sources` vidjet arxivi | `docker compose up` ishlaydi, noto'g'ri config'da servis ishga tushmaydi |
+| 2 | Telegram → baza | Ulanish, xabar yo'nalishi, idempotentlik testlari o'tadi |
+| 3 | Baza → amoCRM (kanal bo'lmasa, mock) | Imzo hujjatdagi namunaga mos, kiruvchi va telefondan yozilganlar tushadi |
+| 4 | amoCRM → Telegram | Javob, status, 24 soat xatosi, o'tkazib yuborilgan webhook'ni tiklash |
+| 5 | Media, bir nechta lichka, menejerga bog'lash | 2-lichka alohida manba bo'lib ko'rinadi |
+| 6 | Retry, ogohlantirish, backup, deploy, README | Qo'lda tekshirish ro'yxati to'liq o'tdi |
+
+## Stack
+
+Node.js 22, NestJS 12 (ESM, TypeScript strict), PostgreSQL 16, Docker Compose, Caddy (avtomatik HTTPS).
+
+| Dependency | Sababi |
+|---|---|
+| `pg-boss` (2-bosqichda qo'shiladi) | PostgreSQL ustidagi navbat. `key_strict_fifo` suhbat ichida tartibni saqlaydi. Redis kerak emas |
+| `pg` + `kysely` | Tipli SQL va o'rnatilgan migratsiya. ORM'ning yashirin xatti-harakati yo'q |
+| `zod` | Config va tashqi payload validatsiyasi |
+| `nestjs-pino`, `pino`, `pino-http` | Strukturali log, maydonlarni yashirish (redact) |
+
+HTTP uchun Node'dagi `fetch`. Telegram kutubxonasi ishlatilmaydi: bizga ~10 metod kerak, `@grammyjs/types` 5.2.0 esa hujjatdan orqada (`can_delete_outgoing_messages`, hujjatda `can_delete_sent_messages`).
+
+Test: `vitest` (Nest 12 kabi ESM bilan sozlamasiz ishlaydi). TypeScript **6.0** da qotirilgan: Nest CLI ham 6.0 ni ishlatadi, `ts-jest` va `typescript-eslint` hali 7 ni qo'llamaydi. ESM bo'lgani uchun lokal importlar `.js` bilan tugaydi.
+
+## Arxitektura
+
+Bitta jarayon (webhook + worker), bitta baza.
+
+```
+Telegram ──webhook──> tekshir → bazaga yoz + navbat (1 tranzaksiya) → 200
+                                        │
+                              worker: suhbat bo'yicha FIFO ──> amoCRM Chat API
+amoCRM ───webhook──> imzo → bazaga yoz + navbat (1 tranzaksiya) → 200
+                                        │
+                              worker: suhbat bo'yicha FIFO ──> Telegram Bot API → status
+```
+
+Papkalar:
+
+- `src/config`: env validatsiyasi (`loadConfig`). `src/database`: sxema tiplari, migratsiyalar. `src/health`, `src/logging`, `src/cli`.
+- `test/{unit,integration,helpers}`, `widget/` (amoCRM arxivi), `deploy/` (Caddy), `docs/`.
+- Keyingi bosqichlarda: `src/{telegram,amocrm,conversations,queue,media,alerts}`.
+
+### Identifikatorlar
+
+| Nima | Qiymat |
+|---|---|
+| Suhbat kaliti (baza) | `telegram_account_id + chat_id` |
+| amoCRM `conversation_id` | `tg-{account}-{chat}` |
+| amoCRM `msgid` | `tg-{account}-{chat}-{message_id}` |
+| Manba `external_id` | `tg-{account}` (Sources API chegarasi 36 belgi, keyin o'zgarmaydi) |
+| amoCRM `sender.id` (mijoz) | `tg-u-{user_id}`, lichkalar bo'ylab umumiy |
+
+Telegram ID'lari 52 bitgacha: bazada `bigint`.
+
+### Ma'lumotlar modeli
+
+- `tenants`: amoCRM subdomeni, `amojo_id`, `scope_id`.
+- `telegram_accounts`: Telegram user ID, ruxsat, menejer (`amo_user_id`, `amojo_user_id`), manba. **Ruxsat ro'yxati shu jadval**, CLI orqali to'ldiriladi.
+- `business_connections`: `connection_id`, `is_enabled`, huquqlar, sana. Bitta akkauntda bir nechta tarixiy yozuv, faoli bitta.
+- `conversations`: kalit, amoCRM chat ID, `last_incoming_at`.
+- `messages`: yo'nalish, manba, ikkala tomondagi ID, tur, status, xato, `deleted_at`. Unikal: `(conversation_id, telegram_message_id)` va `(tenant_id, amo_message_id)`.
+- `inbound_events`: xom webhook'lar. Unikal: Telegram `update_id`, amoCRM `message.id`.
+- `dead_letters`: urinishlari tugagan ishlar, sababi, qayta yuborilgan vaqti.
+
+`*_enc` ustunlar shifrlangan. Mijoz ismi va telefoni alohida ustunda saqlanmaydi. `bigint` kodda `number` bo'lib o'qiladi, xavfsiz chegaradan oshsa xato beradi.
+
+## Qarorlar va sabablari
+
+1. **Xabar yo'nalishi.** `sender_business_bot` bor yoki `message_id` bizga ma'lum → o'zimiz yuborganmiz, tashlanadi (loop himoyasi). Aks holda `from.id` = akkaunt egasi → chiquvchi. Qolgani → mijozdan kiruvchi.
+2. **Teskari loop.** amoCRM webhook'idagi `message.id` biz API orqali yuborgan xabarga tegishli bo'lsa, tashlanadi. Hujjat hook kelmasligini faqat kanal boti uchun kafolatlaydi, menejer (`ref_id`) nomidan yuborilganlar uchun emas.
+3. **Telefondan yozilgan xabar** `sender.ref_id` = lichkaga bog'langan menejerning amojo ID'si bilan yuboriladi. `is_from_offline` (avto-javob, rejalashtirilgan) kanal boti nomidan.
+4. **amoCRM webhook'i faqat bir marta yuboriladi, qayta urinish yo'q, javob chegarasi 5 soniya.** Shuning uchun servis ishga tushganda va davriy ravishda faol suhbatlar tarixi (`GET .../chats/{id}/history`) solishtiriladi. Topilgan yangi javob yuboriladi, eskirgani yuborilmaydi: menejerga xato statusi ko'rsatiladi.
+5. **24 soat.** Oldindan ulanish va `can_reply` tekshiriladi. Oyna lokal hisobga qarab bloklanmaydi: bot ulanishidan oldingi xabarlarni ko'rmaymiz, yakuniy hukm Telegram'niki. Rad javobi → `status_code: -1, error_code: 905` + «24 soat o'tgan, telefondan yozing».
+6. **Noaniq natija** (so'rov ketdi, javob kelmadi): avtomatik qayta yuborilmaydi, chunki Telegram'da idempotentlik kaliti yo'q va mijoz ikki marta olishi mumkin. Menejerga «yetgani noma'lum» xatosi. 429, 5xx va ulanish o'rnatilmagan holatlar qayta uriniladi.
+7. **Dead-letter.** `key_strict_fifo` da `failed` ish o'sha suhbatning keyingi ishlarini to'sadi. Oxirgi urinishda worker ishni `dead_letters` ga yozib, navbatda yopadi.
+8. **Media diskda saqlanmaydi.** `/media/{imzoli-token}` so'rov kelganda faylni Telegram'dan oqim bilan uzatadi. Bot token tashqariga chiqmaydi. Teskari yo'nalishda faqat amoCRM domenlaridan yuklanadi (SSRF himoyasi).
+9. **amoCRM REST uchun uzoq muddatli token** (xususiy integratsiya, 1 kundan 5 yilgacha). Refresh mantiqi kerak emas, muddati tugashidan oldin ogohlantirish kerak.
+10. **Begona ulanish.** Bot API'da ulanishni bot tomonidan uzish metodi yo'q. Rad etish = xabarlar saqlanmaydi va uzatilmaydi, egasiga ogohlantirish ketadi.
+
+11. **Saqlashda shifrlash** (Telegram ToS 4.4 talabi). Xabar matni va xom payload bazada AES-256-GCM bilan shifrlanadi, kalit bazadan alohida, `.env` da. Backup ham shifrlangan holda chiqadi.
+12. **Saqlash muddati** (ToS 4.2). Xom webhook va xabar matni muddat tugagach tozalanadi, ID va statuslar qoladi. Taklif: 30 kun. So'rov bo'yicha bitta mijoz ma'lumotini o'chirish CLI buyrug'i bo'ladi.
+
+## Tashqi integratsiyalar
+
+### Telegram Bot API (10.5 bo'yicha tekshirilgan, 2026-12-25)
+
+- `@BotFather` da bot uchun **Secretary Mode** yoqiladi. Akkaunt egasiga Premium shart emas (2026-05-08 dan).
+- Bitta akkauntga **bitta** business bot ulanadi. Boshqa bot ulangan bo'lsa, almashtirish kerak.
+- Sozlama o'zgarsa, `connection_id` ham o'zgaradi.
+- `allowed_updates`: `business_connection`, `business_message`, `edited_business_message`, `deleted_business_messages`.
+- Webhook 2xx olmasa, Telegram qayta yuboradi. Sarlavha: `X-Telegram-Bot-Api-Secret-Token`.
+- Fayl: yuklab olish ≤ 20 MB; yuborish ≤ 50 MB, rasm ≤ 10 MB. Matn ≤ 4096, izoh ≤ 1024 belgi. Bitta chatga ~1 xabar/soniya.
+- Xatolar (MTProto hujjatidan, Bot API matnida shu kod kelishi 4-bosqichda tekshiriladi): `BUSINESS_PEER_USAGE_MISSING` (24 soat), `BUSINESS_CONNECTION_INVALID`, `BUSINESS_PEER_INVALID`, `USER_IS_BLOCKED`, `VOICE_MESSAGES_FORBIDDEN`.
+
+### amoCRM Chat API (`amojo.amocrm.ru`)
+
+- So'rov imzosi: HMAC-SHA1(`METHOD\nmd5(body)\nContent-Type\nDate\npath`), kichik harflarda. `path` GET parametrlarisiz. `Date` RFC 2822, imzo 15 daqiqa amal qiladi: har urinishda qayta hisoblanadi.
+- Webhook imzosi: `X-Signature` = HMAC-SHA1(xom body). Xom body saqlanishi shart.
+- Bir xil `msgid` ikki marta qabul qilinmaydi.
+- Status: `POST /v2/origin/custom/{scope_id}/{msgid}/delivery_status`, maydonlar `status_code`, `error_code`, `error`.
+- `silent: false` → so'rov (неразобранное) va bildirishnoma.
+- Kanal arizasi: `docs/amocrm-support-request.md`.
+
+### amoCRM REST va Sources API
+
+- Chegara: integratsiyaga 7 so'rov/soniya. 429 dan keyin davom etilsa, 403 blok.
+- **Sources API vidjet arxivisiz ishlamaydi**: `manifest.json` da `"locations": ["lead_sources"]`, sozlamada «Множественные источники». «Внешняя интеграция» turi mos emas, xususiy integratsiya kerak.
+- Menejerlar: `GET /api/v4/users?with=amojo_id`. Akkaunt: `GET /api/v4/account?with=amojo_id`.
+
+## Env (faqat nomlar, qiymatlar `.env` da)
+
+`NODE_ENV`, `PORT`, `LOG_LEVEL`, `DOMAIN`, `POSTGRES_PASSWORD`,
+`DATABASE_URL`, `PUBLIC_BASE_URL` (Compose ikkalasini o'zi yig'adi),
+`TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`,
+`AMO_MODE` (`mock` yoki `live`; `live` da qolgan `AMO_*` lar majburiy), `AMO_SUBDOMAIN`, `AMO_ACCESS_TOKEN`, `AMO_CHANNEL_ID`, `AMO_CHANNEL_SECRET`, `AMO_CHANNEL_CODE`, `AMO_CHANNEL_BOT_ID`,
+`DATA_ENCRYPTION_KEY`, `DATA_RETENTION_DAYS`, `MEDIA_URL_SECRET`, `ALERT_CHAT_ID`
+
+## Xavfsizlik qoidalari
+
+- Sirlar faqat `.env` da: git, log, chat va hujjatga tushmaydi.
+- Imzo va secret `timingSafeEqual` bilan solishtiriladi.
+- Logda xabar matni, telefon, ism va to'liq URL (token bo'lishi mumkin) bo'lmaydi: faqat ichki ID'lar.
+- Botga faqat `can_reply` huquqi so'raladi. O'chirish huquqi so'ralmaydi.
+- Telegram ToS 5.4: ma'lumot faqat shu xizmat uchun ishlatiladi; uchinchi tomonga (amoCRM ham) berish uchun foydalanuvchi ruxsati kerak; nima, qancha va nega saqlanishi ochiq aytiladi. Har lichka egasidan ulashdan oldin rozilik olinadi.
+
+## Kod qoidalari
+
+- `strict` TypeScript, `any` yo'q. Tashqi ma'lumot chegarada `zod` bilan tekshiriladi.
+- Biznes mantiq (yo'nalish, imzo, xato tasnifi) sof funksiyalarda, HTTP va bazadan ajratilgan.
+- Baza: `snake_case`, `timestamptz`, har jadvalda `tenant_id`. Migratsiya faqat oldinga.
+- Commit: Conventional Commits.
+
+## Testlar
+
+- Unit: imzo, idempotentlik, loop himoyasi, xabar yo'nalishi, 24 soat xatosi.
+- Imzo testi uchun etalon: «Пример по шагам» sahifasidagi 7 ta tayyor so'rov (formula ularning hammasiga mos chiqdi, 2026-12-25).
+- Integratsion: haqiqiy PostgreSQL, ikkala API uchun lokal mock server.
+
+## Buyruqlar
+
+```bash
+npm ci
+npm run typecheck
+npm run test:unit
+```
+
+Integratsion testlar vaqtinchalik PostgreSQL konteynerini talab qiladi:
+
+```bash
+npm run test:db
+TEST_DATABASE_URL=postgres://postgres:test@127.0.0.1:54329/postgres npm test
+docker stop amo-telegram-test-db
+```
+
+Butun stek (`cp .env.example .env` va qiymatlarni to'ldirgandan keyin; migratsiya o'zi yuradi):
+
+```bash
+docker compose up -d --build
+curl https://$DOMAIN/health
+```
+
+Vidjet arxivi (`widget/widget.zip`): `npm run widget:build`.
+
+## Ma'lum tuzoqlar
+
+- Kysely 0.29 da `Migrator` va `Migration` `kysely/migration` dan import qilinadi.
+- Caddy tashqariga faqat `/health`, `/webhooks/*`, `/media/*` ni ochadi. Yangi ochiq yo'l qo'shilsa, `deploy/Caddyfile` ham yangilanadi.- Status hujjati jadvalida `error_сode` dagi «с» kirillcha. Kodda lotincha `error_code` (namunadagidek).
+- «Пример по шагам» status uchun eski `delivery_status` maydonini ko'rsatadi. To'g'risi `status_code` (2025-09-12 dan).
+- amoCRM webhook'ida bitta xabarda media, matn va tugma birga kelishi mumkin. Bir nechta fayl alohida hook bo'lib keladi.
+- amoCRM tahrir yoki o'chirish haqida hook hujjatlamagan: menejer amoCRM'da o'zgartirsa, Telegram'ga yetmaydi.
+- Kartochkada yozishma tarixi sdelka yaratilishidan 24 soat oldingacha ko'rinadi.
+- Business xabarga javob (reply) boshqa chatdagi xabarga bo'lmaydi.
+
+## Real kanalda tekshiriladi
+
+- [ ] Chiquvchi birinchi xabar (`silent: false`) неразобранное yaratadimi.
+- [ ] `ref_id` bilan yuborilgan xabarga hook qaytadimi.
+- [ ] Takroriy `msgid` ga qanday javob kodi keladi.
+- [ ] Bir xil `sender.id` ikki manbada bitta kontaktga birlashadimi.
+- [ ] amoCRM `media` havolasini qachon yuklab oladi (havola muddati shunga bog'liq).
+- [ ] So'rov qabul qilinganda (`accept`, `user_id`) mas'ul kim bo'ladi.
+
+## Glossariy
+
+- **Lichka:** bot ulangan Telegram shaxsiy akkaunt.
+- **scope_id:** kanalning konkret akkauntga ulanishi, `{channel_id}_{amojo_id}`.
+- **amojo_id:** akkaunt yoki foydalanuvchining chatlar servisidagi ID'si, REST ID'dan farqli.
+- **Manba (источник):** amoCRM'da lichkani ajratuvchi yozuv.
+- **Неразобранное:** hali menejer qabul qilmagan kiruvchi so'rov.
