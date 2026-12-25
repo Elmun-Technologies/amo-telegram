@@ -1,0 +1,7 @@
+{
+  "widget": {
+    "name": "TgDirect",
+    "short_description": "Личная переписка Telegram в amoCRM",
+    "description": "<p class=\"widget_header__description_h\">Описание:</p>Передаёт личную переписку сотрудников с клиентами из Telegram в amoCRM и отправляет ответы менеджеров обратно. Аккаунты Telegram подключаются администратором сервиса, в этом окне настраивать ничего не нужно."
+  }
+}
