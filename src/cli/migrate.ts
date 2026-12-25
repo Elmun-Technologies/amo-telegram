@@ -1,7 +1,8 @@
-import { ConfigError, loadDatabaseUrl } from '../config/config.js';
+import { loadDatabaseUrl } from '../config/config.js';
 import { createDatabase, createMigrator } from '../database/database.js';
+import { run } from './run.js';
 
-async function migrate(): Promise<void> {
+run(async () => {
   const db = createDatabase(loadDatabaseUrl(process.env), (error) => console.error(error.message));
   try {
     const { error, results = [] } = await createMigrator(db).migrateToLatest();
@@ -13,9 +14,4 @@ async function migrate(): Promise<void> {
   } finally {
     await db.destroy();
   }
-}
-
-migrate().catch((error: unknown) => {
-  console.error(error instanceof ConfigError ? error.message : error);
-  process.exit(1);
 });

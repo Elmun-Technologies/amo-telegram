@@ -3,6 +3,7 @@ import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Logger } from 'nestjs-pino';
 import { AppModule } from './app.module.js';
+import { setupApp } from './app.setup.js';
 import { ConfigError, loadConfig } from './config/config.js';
 
 async function bootstrap(): Promise<void> {
@@ -12,8 +13,7 @@ async function bootstrap(): Promise<void> {
   });
   const logger = app.get(Logger);
   app.useLogger(logger);
-  app.disable('x-powered-by');
-  app.enableShutdownHooks();
+  setupApp(app);
   await app.listen(config.PORT);
   if (config.AMO_MODE === 'mock') {
     logger.warn("AMO_MODE=mock: amoCRM'ga hech narsa yuborilmaydi");

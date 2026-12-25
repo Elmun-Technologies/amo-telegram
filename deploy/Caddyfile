@@ -1,3 +1,16 @@
+{
+	# Ilova o'chiq bo'lsa, Caddy xatoni so'rov sarlavhalari bilan yozadi: ularda webhook siri bor.
+	log {
+		format filter {
+			wrap json
+			fields {
+				request>headers delete
+				request>uri regexp "(/media/|\?).*" "$1[yashirilgan]"
+			}
+		}
+	}
+}
+
 {$DOMAIN} {
 	@public path /health /webhooks/* /media/*
 	handle @public {

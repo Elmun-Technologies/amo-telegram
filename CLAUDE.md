@@ -7,7 +7,7 @@ Loyihaning yagona bilim manbai. Arxitektura qarori o'zgarsa, shu fayl ham o'sha 
 Telegram shaxsiy yozishmalarini (lichka) Business bot orqali amoCRM bilan ikki tomonlama bog'lash. Menejer Telegram'ga kirmay, amoCRM'dan javob beradi. Telefondan yozilgan xabarlar ham amoCRM'ga tushadi.
 
 - Birinchi foydalanuvchi: `gulfflavouruz.amocrm.ru`, 2–3 ta lichka.
-- **Holat:** 1-bosqich (skelet) tugadi. Keyingisi: 2-bosqich, Telegram → baza.
+- **Holat:** 2-bosqich (Telegram → baza) tugadi. Keyingisi: 3-bosqich, baza → amoCRM.
 
 ## Qilinmaydi
 
@@ -35,7 +35,7 @@ Node.js 22, NestJS 12 (ESM, TypeScript strict), PostgreSQL 16, Docker Compose, C
 
 | Dependency | Sababi |
 |---|---|
-| `pg-boss` (2-bosqichda qo'shiladi) | PostgreSQL ustidagi navbat. `key_strict_fifo` suhbat ichida tartibni saqlaydi. Redis kerak emas |
+| `pg-boss` | PostgreSQL ustidagi navbat. `key_strict_fifo` suhbat ichida tartibni saqlaydi. Redis kerak emas |
 | `pg` + `kysely` | Tipli SQL va o'rnatilgan migratsiya. ORM'ning yashirin xatti-harakati yo'q |
 | `zod` | Config va tashqi payload validatsiyasi |
 | `nestjs-pino`, `pino`, `pino-http` | Strukturali log, maydonlarni yashirish (redact) |
@@ -60,8 +60,9 @@ amoCRM ───webhook──> imzo → bazaga yoz + navbat (1 tranzaksiya) → 
 Papkalar:
 
 - `src/config`: env validatsiyasi (`loadConfig`). `src/database`: sxema tiplari, migratsiyalar. `src/health`, `src/logging`, `src/cli`.
+- `src/telegram`: webhook, ulanishlar, ruxsat ro'yxati, Bot API klienti, xabar tahlili (sof funksiyalar `message.ts` da). `src/conversations`: navbatdagi hodisani xabarga aylantiruvchi worker. `src/queue`: pg-boss, urinishlar, dead-letter. `src/crypto`: shifrlash, sirni solishtirish.
 - `test/{unit,integration,helpers}`, `widget/` (amoCRM arxivi), `deploy/` (Caddy), `docs/`.
-- Keyingi bosqichlarda: `src/{telegram,amocrm,conversations,queue,media,alerts}`.
+- Keyingi bosqichlarda: `src/{amocrm,media,alerts}`.
 
 ### Identifikatorlar
 
@@ -95,13 +96,17 @@ Telegram ID'lari 52 bitgacha: bazada `bigint`.
 4. **amoCRM webhook'i faqat bir marta yuboriladi, qayta urinish yo'q, javob chegarasi 5 soniya.** Shuning uchun servis ishga tushganda va davriy ravishda faol suhbatlar tarixi (`GET .../chats/{id}/history`) solishtiriladi. Topilgan yangi javob yuboriladi, eskirgani yuborilmaydi: menejerga xato statusi ko'rsatiladi.
 5. **24 soat.** Oldindan ulanish va `can_reply` tekshiriladi. Oyna lokal hisobga qarab bloklanmaydi: bot ulanishidan oldingi xabarlarni ko'rmaymiz, yakuniy hukm Telegram'niki. Rad javobi → `status_code: -1, error_code: 905` + «24 soat o'tgan, telefondan yozing».
 6. **Noaniq natija** (so'rov ketdi, javob kelmadi): avtomatik qayta yuborilmaydi, chunki Telegram'da idempotentlik kaliti yo'q va mijoz ikki marta olishi mumkin. Menejerga «yetgani noma'lum» xatosi. 429, 5xx va ulanish o'rnatilmagan holatlar qayta uriniladi.
-7. **Dead-letter.** `key_strict_fifo` da `failed` ish o'sha suhbatning keyingi ishlarini to'sadi. Oxirgi urinishda worker ishni `dead_letters` ga yozib, navbatda yopadi.
+7. **Dead-letter.** `key_strict_fifo` da `failed` ish o'sha suhbatning keyingi ishlarini to'sadi. Shuning uchun urinishlarni `QueueService` o'zi sanaydi (`MAX_ATTEMPTS` = 10, ~15 daqiqa): oxirgisida ishni `dead_letters` ga yozib, navbatda yopadi. Jarayon oxirgi urinishda o'chib qolsa ham shu yo'l ishlaydi.
 8. **Media diskda saqlanmaydi.** `/media/{imzoli-token}` so'rov kelganda faylni Telegram'dan oqim bilan uzatadi. Bot token tashqariga chiqmaydi. Teskari yo'nalishda faqat amoCRM domenlaridan yuklanadi (SSRF himoyasi).
 9. **amoCRM REST uchun uzoq muddatli token** (xususiy integratsiya, 1 kundan 5 yilgacha). Refresh mantiqi kerak emas, muddati tugashidan oldin ogohlantirish kerak.
 10. **Begona ulanish.** Bot API'da ulanishni bot tomonidan uzish metodi yo'q. Rad etish = xabarlar saqlanmaydi va uzatilmaydi, egasiga ogohlantirish ketadi.
 
 11. **Saqlashda shifrlash** (Telegram ToS 4.4 talabi). Xabar matni va xom payload bazada AES-256-GCM bilan shifrlanadi, kalit bazadan alohida, `.env` da. Backup ham shifrlangan holda chiqadi.
 12. **Saqlash muddati** (ToS 4.2). Xom webhook va xabar matni muddat tugagach tozalanadi, ID va statuslar qoladi. Taklif: 30 kun. So'rov bo'yicha bitta mijoz ma'lumotini o'chirish CLI buyrug'i bo'ladi.
+
+13. **Ulanish webhook'ning o'zida, navbatsiz saqlanadi**: keyingi xabar allaqachon yangi `connection_id` bilan kelishi mumkin. Notanish ulanish egasi `getBusinessConnection` orqali so'raladi, chunki lichka ro'yxatga ulanishdan keyin qo'shilsa, Telegram `business_connection` ni qayta yubormaydi. Telegram javob bermasa 500 qaytariladi va yangilanish qayta keladi.
+14. **Tartib.** `setWebhook` da `max_connections: 1`: yangilanishlar ketma-ket keladi.
+15. **CRM'ga olinmaydigan chatlar:** «Saqlangan xabarlar» va Telegram xizmat akkaunti (777000, kirish kodlari shu yerdan keladi).
 
 ## Tashqi integratsiyalar
 
@@ -182,12 +187,25 @@ docker compose up -d --build
 curl https://$DOMAIN/health
 ```
 
+Lichkaga ruxsat berish va webhook (serverda, stek ishlab turganda):
+
+```bash
+docker compose exec app node dist/cli/account.js allow --telegram-id ID --label "Sotuv 1" --subdomain mycompany
+docker compose exec app node dist/cli/account.js list
+docker compose exec app node dist/cli/webhook.js set
+```
+
+Lichkaning Telegram ID'si noma'lum bo'lsa: bot ulansin, rad etilgan ID ilova logida chiqadi (`Ruxsat etilmagan lichka`). Ruxsat berilgach 1 daqiqagacha kuchga kiradi.
+
 Vidjet arxivi (`widget/widget.zip`): `npm run widget:build`.
 
 ## Ma'lum tuzoqlar
 
 - Kysely 0.29 da `Migrator` va `Migration` `kysely/migration` dan import qilinadi.
-- Caddy tashqariga faqat `/health`, `/webhooks/*`, `/media/*` ni ochadi. Yangi ochiq yo'l qo'shilsa, `deploy/Caddyfile` ham yangilanadi.- Status hujjati jadvalida `error_сode` dagi «с» kirillcha. Kodda lotincha `error_code` (namunadagidek).
+- Caddy tashqariga faqat `/health`, `/webhooks/*`, `/media/*` ni ochadi. Yangi ochiq yo'l qo'shilsa, `deploy/Caddyfile` ham yangilanadi.
+- Caddy 502 xatosini so'rov sarlavhalari bilan logga yozadi (webhook siri shu yerda chiqib ketgan edi). `deploy/Caddyfile` dagi log filtri olib tashlanmasin.
+- Muddati o'tgan ma'lumotni tozalash (12-qaror) hali yozilmagan, 6-bosqichda.
+- Status hujjati jadvalida `error_сode` dagi «с» kirillcha. Kodda lotincha `error_code` (namunadagidek).
 - «Пример по шагам» status uchun eski `delivery_status` maydonini ko'rsatadi. To'g'risi `status_code` (2025-09-12 dan).
 - amoCRM webhook'ida bitta xabarda media, matn va tugma birga kelishi mumkin. Bir nechta fayl alohida hook bo'lib keladi.
 - amoCRM tahrir yoki o'chirish haqida hook hujjatlamagan: menejer amoCRM'da o'zgartirsa, Telegram'ga yetmaydi.
