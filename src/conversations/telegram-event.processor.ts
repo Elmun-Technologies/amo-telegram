@@ -3,7 +3,7 @@ import { type Kysely, sql, type Transaction } from 'kysely';
 import { Encryption } from '../crypto/encryption.js';
 import { DATABASE } from '../database/database.js';
 import type { Database } from '../database/schema.js';
-import { type EventJob, QueueService, TELEGRAM_EVENTS } from '../queue/queue.service.js';
+import { type QueueJobs, QueueService, TELEGRAM_EVENTS } from '../queue/queue.service.js';
 import { detectSender, extractContent } from '../telegram/message.js';
 import { type TelegramMessage, updateSchema } from '../telegram/telegram.schema.js';
 import { AmoDeliveryService } from './amo-delivery.service.js';
@@ -28,7 +28,7 @@ export class TelegramEventProcessor implements OnApplicationBootstrap {
   }
 
   /** Qayta chaqirilsa ham natija bir xil: navbat ishni ikki marta berishi mumkin. */
-  async process(job: EventJob): Promise<void> {
+  async process(job: QueueJobs[typeof TELEGRAM_EVENTS]): Promise<void> {
     const event = await this.db
       .selectFrom('inbound_events')
       .select(['payload_enc', 'processed_at'])
@@ -49,7 +49,7 @@ export class TelegramEventProcessor implements OnApplicationBootstrap {
     if (message) {
       const id = await this.db.transaction().execute((trx) => this.saveMessage(trx, scope, message));
       // Tranzaksiyadan tashqarida: tashqi so'rov paytida baza ulanishi band turmaydi.
-      if (id !== undefined) await this.amo.deliver(id, message);
+      if (id !== undefined) await this.amo.deliver(id, message, job);
     }
     // amoCRM'dagi nusxa ataylab o'chirilmaydi.
     const deleted = update.deleted_business_messages;

@@ -1,4 +1,3 @@
-import { createHash, createHmac } from 'node:crypto';
 import { type Kysely, sql } from 'kysely';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AmoChatApi } from '../../src/amocrm/chat-api.js';
@@ -7,19 +6,13 @@ import { connectChannel } from '../../src/amocrm/connect-channel.js';
 import { AmoRestApi } from '../../src/amocrm/rest-api.js';
 import type { Database } from '../../src/database/schema.js';
 import { allowAccount } from '../../src/telegram/accounts.js';
+import { AMOJO_ID, CHANNEL, isSigned, SCOPE } from '../helpers/amo.js';
 import { Cleanup, newDatabase, startApp, startServer } from '../helpers/app.js';
 import { validEnv } from '../helpers/env.js';
 
 const cleanup = new Cleanup();
 const SUBDOMAIN = 'mycompany';
-const AMOJO_ID = '52e591f7-c98f-4255-8495-827210138c81';
 const MANAGER = '76fc2bea-902f-425c-9a3d-dcdac4766090';
-const CHANNEL = {
-  id: '344a5002-f8ca-454d-af3d-396180102ac7',
-  secret: 'kanal-siri',
-  botId: 'f1910c7f-b1e0-4184-bd09-c7def2a9109a',
-};
-const SCOPE = `${CHANNEL.id}_${AMOJO_ID}`;
 
 let db: Kysely<Database>;
 let app: string;
@@ -30,15 +23,6 @@ const failures: Array<{ status: number; body: unknown }> = [];
 let attempts = 0;
 let nextId = 1_000;
 const unique = () => nextId++;
-
-/** Imzoni ilova kodidan mustaqil hisoblaydi. */
-function isSigned(method: string, path: string, headers: Record<string, unknown>, body: string) {
-  const md5 = createHash('md5').update(body).digest('hex');
-  const payload = `${method}\n${md5}\n${headers['content-type']}\n${headers['date']}\n${path}`;
-  const signature = createHmac('sha1', CHANNEL.secret).update(payload).digest('hex');
-  const age = Math.abs(Date.now() - Date.parse(String(headers['date'])));
-  return headers['content-md5'] === md5 && headers['x-signature'] === signature && age < 60_000;
-}
 
 beforeAll(async () => {
   const database = await newDatabase(cleanup);

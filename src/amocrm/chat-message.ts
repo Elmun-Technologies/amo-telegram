@@ -73,12 +73,23 @@ export function editMessage(
   return baseEvent('edit_message', input);
 }
 
+/** Suhbatning amoCRM'ga beriladigan ID'si (CLAUDE.md, "Identifikatorlar"). */
+export const conversationIdOf = (accountId: number, chatId: number): string =>
+  `tg-${accountId}-${chatId}`;
+
+export function parseConversationId(
+  id: string | undefined,
+): { accountId: number; chatId: number } | undefined {
+  const match = /^tg-(\d{1,15})-(\d{1,15})$/.exec(id ?? '');
+  return match ? { accountId: Number(match[1]), chatId: Number(match[2]) } : undefined;
+}
+
 function baseEvent(
   type: ChatEvent['event_type'],
   input: Pick<OutgoingChatMessage, 'account' | 'chat' | 'messageId' | 'sentAt' | 'content'>,
 ): ChatEvent {
   const seconds = Math.floor(input.sentAt.getTime() / 1000);
-  const conversationId = `tg-${input.account.id}-${input.chat.id}`;
+  const conversationId = conversationIdOf(input.account.id, input.chat.id);
   return {
     event_type: type,
     payload: {
@@ -93,7 +104,7 @@ function baseEvent(
 }
 
 /** Shaxsiy chatda chat ID = mijozning user ID'si, ism ham doim mijozniki. */
-function clientOf(chat: TelegramChat): ChatParticipant {
+export function clientOf(chat: TelegramChat): ChatParticipant {
   const name = [chat.first_name, chat.last_name].filter(Boolean).join(' ').trim();
   return {
     id: `tg-u-${chat.id}`,

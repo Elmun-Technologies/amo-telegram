@@ -1,4 +1,5 @@
 import { createHash, createHmac } from 'node:crypto';
+import { secretsEqual } from '../crypto/secret.js';
 
 const CONTENT_TYPE = 'application/json';
 
@@ -27,4 +28,14 @@ export function signRequest(secret: string, request: RequestToSign): Record<stri
     'Content-MD5': md5,
     'X-Signature': createHmac('sha1', secret).update(payload).digest('hex'),
   };
+}
+
+/** Webhook imzosi faqat xom body'dan hisoblanadi: qayta yig'ilgan JSON mos kelmaydi. */
+export function isHookSigned(
+  secret: string,
+  rawBody: Buffer,
+  signature: string | undefined,
+): boolean {
+  const expected = createHmac('sha1', secret).update(rawBody).digest('hex');
+  return secretsEqual(signature?.toLowerCase(), expected);
 }

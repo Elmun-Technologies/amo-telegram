@@ -10,6 +10,8 @@ async function bootstrap(): Promise<void> {
   const config = loadConfig(process.env);
   const app = await NestFactory.create<NestExpressApplication>(AppModule.register(config), {
     bufferLogs: true,
+    // amoCRM webhook imzosi xom body'dan hisoblanadi.
+    rawBody: true,
   });
   const logger = app.get(Logger);
   app.useLogger(logger);

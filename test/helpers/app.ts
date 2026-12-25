@@ -53,29 +53,32 @@ export async function startApp(
     .overrideProvider(AMO_CHAT)
     .useValue(amo)
     .compile();
-  const app = moduleRef.createNestApplication<NestExpressApplication>({ logger: false });
+  const app = moduleRef.createNestApplication<NestExpressApplication>({ logger: false, rawBody: true });
   setupApp(app);
   cleanup.add(() => app.close());
   await app.listen(0, '127.0.0.1');
   return `http://127.0.0.1:${(app.getHttpServer().address() as AddressInfo).port}`;
 }
 
-interface Reply {
+export interface Reply {
   status: number;
   body: unknown;
 }
 
-/** Tashqi API o'rnidagi lokal server. */
+/** Tashqi API o'rnidagi lokal server. Javob `undefined` bo'lsa, ulanish javobsiz uziladi. */
 export async function startServer(
   cleanup: Cleanup,
-  handle: (request: IncomingMessage, body: string) => Reply,
+  handle: (request: IncomingMessage, body: string) => Reply | undefined,
 ): Promise<string> {
   const server = createServer((request, response) => {
     const chunks: Buffer[] = [];
     request.on('data', (chunk: Buffer) => chunks.push(chunk));
     request.on('end', () => {
-      const { status, body } = handle(request, Buffer.concat(chunks).toString());
-      response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+      const reply = handle(request, Buffer.concat(chunks).toString());
+      if (!reply) return request.socket.destroy();
+      response
+        .writeHead(reply.status, { 'content-type': 'application/json' })
+        .end(reply.status === 204 ? undefined : JSON.stringify(reply.body));
     });
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -88,7 +91,7 @@ export async function startTelegramMock(cleanup: Cleanup) {
   const mock = {
     url: '',
     calls: [] as Array<{ method: string; params: Record<string, unknown> }>,
-    reply: (_params: Record<string, unknown>): Reply => ({
+    reply: (_params: Record<string, unknown>): Reply | undefined => ({
       status: 500,
       body: { ok: false, error_code: 500, description: 'Internal Server Error' },
     }),

@@ -5,8 +5,11 @@ import { editMessage, newMessage } from '../amocrm/chat-message.js';
 import { Encryption } from '../crypto/encryption.js';
 import { DATABASE } from '../database/database.js';
 import type { Database } from '../database/schema.js';
+import { AMO_CHATS, type BaseJob, QueueService } from '../queue/queue.service.js';
 import type { MessageContent } from '../telegram/message.js';
 import type { TelegramMessage } from '../telegram/telegram.schema.js';
+
+const CHAT_LINK_DELAY_SECONDS = 60;
 
 @Injectable()
 export class AmoDeliveryService {
@@ -16,10 +19,11 @@ export class AmoDeliveryService {
     @Inject(DATABASE) private readonly db: Kysely<Database>,
     @Inject(Encryption) private readonly encryption: Encryption,
     @Inject(AMO_CHAT) private readonly amo: AmoChat,
+    @Inject(QueueService) private readonly queue: QueueService,
   ) {}
 
   /** Saqlangan xabarni amoCRM'ga yuboradi. Takror chaqirilsa, yetkazilgan xabar qayta ketmaydi. */
-  async deliver(id: number, source: TelegramMessage): Promise<void> {
+  async deliver(id: number, source: TelegramMessage, job: BaseJob): Promise<void> {
     const row = await this.load(id);
     if (row.origin === 'amocrm') return;
 
@@ -56,11 +60,24 @@ export class AmoDeliveryService {
       }),
     );
     if (!amoMessageId) this.logger.warn(`amoCRM xabar ID'sini qaytarmadi: message=${id}`);
-    await this.db
-      .updateTable('messages')
-      .set({ status: 'delivered', amo_message_id: amoMessageId ?? null, updated_at: sql`now()` })
-      .where('id', '=', id)
-      .execute();
+    await this.db.transaction().execute(async (trx) => {
+      await trx
+        .updateTable('messages')
+        .set({ status: 'delivered', amo_message_id: amoMessageId ?? null, updated_at: sql`now()` })
+        .where('id', '=', id)
+        .execute();
+      if (row.amo_chat_id) return;
+      const { tenantId, eventId } = job;
+      const conversationId = row.conversation_id;
+      // amoCRM xabarni fonda qayta ishlaydi: chatni undan oldin o'zimiz yaratib qo'ymaymiz.
+      await this.queue.enqueue(
+        trx,
+        AMO_CHATS,
+        String(conversationId),
+        { tenantId, eventId, conversationId },
+        CHAT_LINK_DELAY_SECONDS,
+      );
+    });
   }
 
   private load(id: number) {
@@ -70,7 +87,7 @@ export class AmoDeliveryService {
       .innerJoin('telegram_accounts as a', 'a.id', 'c.telegram_account_id')
       .innerJoin('tenants as t', 't.id', 'm.tenant_id')
       .select(['m.origin', 'm.status', 'm.sent_at', 'm.edited_at', 'm.content_enc'])
-      .select(['m.type', 'm.conversation_id', 'a.id as account_id', 'a.label'])
+      .select(['m.type', 'm.conversation_id', 'c.amo_chat_id', 'a.id as account_id', 'a.label'])
       .select(['a.amojo_user_id', 't.amo_scope_id'])
       .where('m.id', '=', id)
       .executeTakeFirstOrThrow();

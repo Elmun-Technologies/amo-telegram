@@ -7,7 +7,7 @@ Loyihaning yagona bilim manbai. Arxitektura qarori o'zgarsa, shu fayl ham o'sha 
 Telegram shaxsiy yozishmalarini (lichka) Business bot orqali amoCRM bilan ikki tomonlama bog'lash. Menejer Telegram'ga kirmay, amoCRM'dan javob beradi. Telefondan yozilgan xabarlar ham amoCRM'ga tushadi.
 
 - Birinchi foydalanuvchi: `gulfflavouruz.amocrm.ru`, 2–3 ta lichka.
-- **Holat:** 3-bosqich (baza → amoCRM) tugadi, faqat mock server bilan sinalgan. Keyingisi: 4-bosqich, amoCRM → Telegram.
+- **Holat:** 4-bosqich (amoCRM → Telegram) tugadi. Ikkala yo'nalish ham faqat mock server bilan sinalgan. Keyingisi: 5-bosqich, media, bir nechta lichka, menejerga bog'lash.
 
 ## Qilinmaydi
 
@@ -60,7 +60,7 @@ amoCRM ───webhook──> imzo → bazaga yoz + navbat (1 tranzaksiya) → 
 Papkalar:
 
 - `src/config`: env validatsiyasi (`loadConfig`). `src/database`: sxema tiplari, migratsiyalar. `src/health`, `src/logging`, `src/cli`.
-- `src/telegram`: webhook, ulanishlar, ruxsat ro'yxati, Bot API klienti, xabar tahlili (sof funksiyalar `message.ts` da). `src/conversations`: navbatdagi hodisani xabarga aylantiruvchi va amoCRM'ga yetkazuvchi worker. `src/amocrm`: imzo, Chat API va REST klientlari, payload (sof funksiyalar `signature.ts`, `chat-message.ts` da), kanalni ulash. `src/queue`: pg-boss, urinishlar, dead-letter. `src/crypto`: shifrlash, sirni solishtirish.
+- `src/telegram`: webhook, ulanishlar, ruxsat ro'yxati, Bot API klienti, xabar tahlili (sof funksiyalar `message.ts`, `send-failure.ts` da). `src/conversations`: worker'lar: Telegram → amoCRM (`telegram-event.processor`, `amo-delivery.service`), amoCRM → Telegram (`amo-reply.processor`), status va chat ID (`amo-sync.processor`), yo'qolgan hook'larni tiklash (`history-recovery.service`). `src/amocrm`: webhook, imzo, Chat API va REST klientlari, payload (sof funksiyalar `signature.ts`, `chat-message.ts` da), kanalni ulash. `src/queue`: pg-boss, urinishlar, dead-letter. `src/crypto`: shifrlash, sirni solishtirish.
 - `test/{unit,integration,helpers}`, `widget/` (amoCRM arxivi), `deploy/` (Caddy), `docs/`.
 - Keyingi bosqichlarda: `src/{media,alerts}`.
 
@@ -92,9 +92,9 @@ Telegram ID'lari 52 bitgacha: bazada `bigint`.
 ## Qarorlar va sabablari
 
 1. **Xabar yo'nalishi.** `sender_business_bot` bor yoki `message_id` bizga ma'lum → o'zimiz yuborganmiz, tashlanadi (loop himoyasi). Aks holda `from.id` = akkaunt egasi → chiquvchi. Qolgani → mijozdan kiruvchi.
-2. **Teskari loop.** amoCRM webhook'idagi `message.id` biz API orqali yuborgan xabarga tegishli bo'lsa, tashlanadi. Hujjat hook kelmasligini faqat kanal boti uchun kafolatlaydi, menejer (`ref_id`) nomidan yuborilganlar uchun emas.
+2. **Teskari loop.** amoCRM webhook'idagi `message.id` biz API orqali yuborgan xabarga tegishli bo'lsa, tashlanadi. Hujjat hook kelmasligini faqat kanal boti uchun kafolatlaydi, menejer (`ref_id`) nomidan yuborilganlar uchun emas. Hook bizning so'rovimiz javobidan oldin kelishi mumkin: shu suhbatda bir xil matnli telefon xabari 3 daqiqadan beri yuborilayotgan bo'lsa, hook kutadi.
 3. **Telefondan yozilgan xabar** `sender.ref_id` = lichkaga bog'langan menejerning amojo ID'si bilan yuboriladi. `is_from_offline` (avto-javob, rejalashtirilgan) kanal boti nomidan.
-4. **amoCRM webhook'i faqat bir marta yuboriladi, qayta urinish yo'q, javob chegarasi 5 soniya.** Shuning uchun servis ishga tushganda va davriy ravishda faol suhbatlar tarixi (`GET .../chats/{id}/history`) solishtiriladi. Topilgan yangi javob yuboriladi, eskirgani yuborilmaydi: menejerga xato statusi ko'rsatiladi.
+4. **amoCRM webhook'i faqat bir marta yuboriladi, qayta urinish yo'q, javob chegarasi 5 soniya.** Shuning uchun servis ishga tushganda va davriy ravishda faol suhbatlar tarixi (`GET .../chats/{id}/history`) solishtiriladi. Topilgan yangi javob yuboriladi, 1 soatdan eskirgani yuborilmaydi: menejerga xato statusi ko'rsatiladi. Oraliq 5 daqiqa, faqat oxirgi 3 kunda faol suhbatlar, har birining oxirgi 50 xabari. Kerakli chat ID birinchi yetkazilgan xabardan 60 soniya keyin `POST /chats` orqali olinadi.
 5. **24 soat.** Oldindan ulanish va `can_reply` tekshiriladi. Oyna lokal hisobga qarab bloklanmaydi: bot ulanishidan oldingi xabarlarni ko'rmaymiz, yakuniy hukm Telegram'niki. Rad javobi → `status_code: -1, error_code: 905` + «24 soat o'tgan, telefondan yozing».
 6. **Noaniq natija** (so'rov ketdi, javob kelmadi): avtomatik qayta yuborilmaydi, chunki Telegram'da idempotentlik kaliti yo'q va mijoz ikki marta olishi mumkin. Menejerga «yetgani noma'lum» xatosi. 429, 5xx va ulanish o'rnatilmagan holatlar qayta uriniladi.
 7. **Dead-letter.** `key_strict_fifo` da `failed` ish o'sha suhbatning keyingi ishlarini to'sadi. Shuning uchun urinishlarni `QueueService` o'zi sanaydi (`MAX_ATTEMPTS` = 10, ~15 daqiqa): oxirgisida ishni `dead_letters` ga yozib, navbatda yopadi. Jarayon oxirgi urinishda o'chib qolsa ham shu yo'l ishlaydi.
@@ -112,7 +112,9 @@ Telegram ID'lari 52 bitgacha: bazada `bigint`.
 16. **Yozish va amoCRM'ga yuborish bitta navbat ishida.** Avval bazaga yoziladi, keyin (tranzaksiyadan tashqarida) yuboriladi, shundan so'ng hodisa bajarilgan deb belgilanadi. `messages.status = delivered` va o'zgarmas `msgid` takror yuborishdan himoya qiladi.
 17. **`silent`.** Mijoz xabari doim `false`. Telefondan yozilgani faqat suhbatning birinchi xabarida `false` (yangi so'rov ochilishi uchun), keyin `true`.
 18. **amoCRM xatolari.** 400 → `PermanentError`, darhol `dead_letters`. Qolgan hammasi qayta uriniladi. Xato matniga javobning faqat `error`, `title`, `detail` maydonlari olinadi.
-19. **`AMO_MODE=mock`** da xabarlar `delivered` bo'ladi va keyin `live` ga o'tilganda amoCRM'ga yuborilmaydi.
+19. **Javob yuborish.** `sendMessage` dan oldin xabar `unknown` deb yoziladi: jarayon o'rtada o'chsa, keyingi urinish takrorlamaydi (6-qaror). Natija, hodisaning bajarilgani va status ishi bitta tranzaksiyada saqlanadi.
+20. **Status alohida navbatda** (`amocrm-statuses`): amoCRM javob bermasa ham menejerning keyingi javoblari kutmaydi. Urinishlar tugasa ham menejerga xato ko'rsatiladi. Hamma xato `error_code: 905` va o'zbekcha matn bilan (`reply-failure.ts`).
+21. **`AMO_MODE=mock`** da xabarlar `delivered` bo'ladi va keyin `live` ga o'tilganda amoCRM'ga yuborilmaydi.
 
 ## Tashqi integratsiyalar
 
@@ -124,12 +126,12 @@ Telegram ID'lari 52 bitgacha: bazada `bigint`.
 - `allowed_updates`: `business_connection`, `business_message`, `edited_business_message`, `deleted_business_messages`.
 - Webhook 2xx olmasa, Telegram qayta yuboradi. Sarlavha: `X-Telegram-Bot-Api-Secret-Token`.
 - Fayl: yuklab olish ≤ 20 MB; yuborish ≤ 50 MB, rasm ≤ 10 MB. Matn ≤ 4096, izoh ≤ 1024 belgi. Bitta chatga ~1 xabar/soniya.
-- Xatolar (MTProto hujjatidan, Bot API matnida shu kod kelishi 4-bosqichda tekshiriladi): `BUSINESS_PEER_USAGE_MISSING` (24 soat), `BUSINESS_CONNECTION_INVALID`, `BUSINESS_PEER_INVALID`, `USER_IS_BLOCKED`, `VOICE_MESSAGES_FORBIDDEN`.
+- Xatolar (`tdlib/telegram-bot-api` manba kodidan, `Client.cpp`): `Bad Request: BUSINESS_PEER_USAGE_MISSING` (24 soat), `Bad Request: business connection not found`, `Forbidden: bot was blocked by the user`. Boshqa MTProto kodlari ham `Bad Request: KOD` bo'lib o'zgarishsiz keladi (`BUSINESS_PEER_INVALID`, `VOICE_MESSAGES_FORBIDDEN`).
 
 ### amoCRM Chat API (`amojo.amocrm.ru`)
 
 - So'rov imzosi: HMAC-SHA1(`METHOD\nmd5(body)\nContent-Type\nDate\npath`), kichik harflarda. `path` GET parametrlarisiz. `Date` RFC 2822, imzo 15 daqiqa amal qiladi: har urinishda qayta hisoblanadi.
-- Webhook imzosi: `X-Signature` = HMAC-SHA1(xom body). Xom body saqlanishi shart.
+- Webhook: `/webhooks/amocrm/{scope_id}`. Imzo: `X-Signature` = HMAC-SHA1(xom body), shuning uchun Nest `rawBody: true` bilan ishga tushadi.
 - Bir xil `msgid` ikki marta qabul qilinmaydi.
 - Status: `POST /v2/origin/custom/{scope_id}/{msgid}/delivery_status`, maydonlar `status_code`, `error_code`, `error`.
 - `silent: false` → so'rov (неразобранное) va bildirishnoma.
@@ -168,7 +170,7 @@ Telegram ID'lari 52 bitgacha: bazada `bigint`.
 
 - Unit: imzo, idempotentlik, loop himoyasi, xabar yo'nalishi, 24 soat xatosi.
 - Imzo testi uchun etalon: «Пример по шагам» sahifasidagi 7 ta tayyor so'rov (`test/fixtures/amocrm-signatures.json`, undagi sir hujjatdagi ochiq namuna).
-- Integratsion: haqiqiy PostgreSQL, ikkala API uchun lokal mock server.
+- Integratsion: haqiqiy PostgreSQL, ikkala API uchun lokal mock server (`test/helpers/{app,amo}.ts`, imzoni ilova kodidan mustaqil tekshiradi).
 
 ## Buyruqlar
 
@@ -218,6 +220,8 @@ Vidjet arxivi (`widget/widget.zip`): `npm run widget:build`.
 - Caddy 502 xatosini so'rov sarlavhalari bilan logga yozadi (webhook siri shu yerda chiqib ketgan edi). `deploy/Caddyfile` dagi log filtri olib tashlanmasin.
 - Rasm, ovoz va fayllar hozircha amoCRM'ga `[rasm] izoh` matni bo'lib boradi. O'zi 5-bosqichda yuboriladi.
 - Muddati o'tgan ma'lumotni tozalash (12-qaror) hali yozilmagan, 6-bosqichda.
+- Hook'da fayl bo'lsa (matni bilan ham), javob yuborilmaydi va menejerga xato ko'rsatiladi. 5-bosqichda qo'shiladi. Tugmalar matnga qator bo'lib qo'shiladi, iqtibos (`reply_to`) e'tiborsiz qoladi.
+- «Написать первым» (suhbatsiz xabar) xato qaytaradi: Telegram telefon raqami bo'yicha yozishga ruxsat bermaydi.
 - Status hujjati jadvalida `error_сode` dagi «с» kirillcha. Kodda lotincha `error_code` (namunadagidek).
 - «Пример по шагам» status uchun eski `delivery_status` maydonini ko'rsatadi. To'g'risi `status_code` (2025-09-12 dan).
 - amoCRM webhook'ida bitta xabarda media, matn va tugma birga kelishi mumkin. Bir nechta fayl alohida hook bo'lib keladi.
@@ -230,6 +234,8 @@ Vidjet arxivi (`widget/widget.zip`): `npm run widget:build`.
 - [ ] Chiquvchi birinchi xabar (`silent: false`) неразобранное yaratadimi.
 - [ ] `ref_id` bilan yuborilgan xabarga hook qaytadimi.
 - [ ] Takroriy `msgid` ga qanday javob kodi keladi. 400 bo'lsa, timeout'dan keyingi qayta urinish yetib borgan xabarni xato deb belgilaydi: `amo-error.ts` da ajratish kerak.
+- [ ] `POST /chats` mavjud chatning ID'sini o'zgartirishsiz qaytaradimi (mijoz ismi va so'rovga ta'sir qilmasligi kerak).
+- [ ] Tarixdagi menejer xabarida `sender.client_id` yo'qligi (tiklash shunga tayanadi).
 - [ ] Bir xil `sender.id` ikki manbada bitta kontaktga birlashadimi.
 - [ ] amoCRM `media` havolasini qachon yuklab oladi (havola muddati shunga bog'liq).
 - [ ] So'rov qabul qilinganda (`accept`, `user_id`) mas'ul kim bo'ladi.
