@@ -10,6 +10,7 @@ import { fromKysely, type JobWithMetadata, PgBoss } from 'pg-boss';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE } from '../database/database.js';
 import type { Database } from '../database/schema.js';
+import { PermanentError } from './permanent-error.js';
 
 export const TELEGRAM_EVENTS = 'telegram-events';
 const QUEUES = [TELEGRAM_EVENTS] as const;
@@ -113,7 +114,7 @@ export class QueueService implements OnModuleInit, BeforeApplicationShutdown {
       this.logger.warn(
         `${queue}: event=${job.data.eventId} urinish ${attempt}/${MAX_ATTEMPTS}: ${reason}`,
       );
-      if (attempt >= MAX_ATTEMPTS) return this.bury(queue, job, reason);
+      if (error instanceof PermanentError || attempt >= MAX_ATTEMPTS) return this.bury(queue, job, reason);
       // Asl xato obyektida qo'shimcha maydonlar bo'lishi mumkin, pg-boss ularni bazaga yozadi.
       throw new Error(reason);
     }

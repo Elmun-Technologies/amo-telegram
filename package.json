@@ -12,6 +12,7 @@
     "start": "node dist/main.js",
     "migrate": "node dist/cli/migrate.js",
     "account": "node dist/cli/account.js",
+    "amo": "node dist/cli/amo.js",
     "webhook": "node dist/cli/webhook.js",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",

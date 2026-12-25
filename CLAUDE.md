@@ -7,7 +7,7 @@ Loyihaning yagona bilim manbai. Arxitektura qarori o'zgarsa, shu fayl ham o'sha 
 Telegram shaxsiy yozishmalarini (lichka) Business bot orqali amoCRM bilan ikki tomonlama bog'lash. Menejer Telegram'ga kirmay, amoCRM'dan javob beradi. Telefondan yozilgan xabarlar ham amoCRM'ga tushadi.
 
 - Birinchi foydalanuvchi: `gulfflavouruz.amocrm.ru`, 2–3 ta lichka.
-- **Holat:** 2-bosqich (Telegram → baza) tugadi. Keyingisi: 3-bosqich, baza → amoCRM.
+- **Holat:** 3-bosqich (baza → amoCRM) tugadi, faqat mock server bilan sinalgan. Keyingisi: 4-bosqich, amoCRM → Telegram.
 
 ## Qilinmaydi
 
@@ -60,9 +60,9 @@ amoCRM ───webhook──> imzo → bazaga yoz + navbat (1 tranzaksiya) → 
 Papkalar:
 
 - `src/config`: env validatsiyasi (`loadConfig`). `src/database`: sxema tiplari, migratsiyalar. `src/health`, `src/logging`, `src/cli`.
-- `src/telegram`: webhook, ulanishlar, ruxsat ro'yxati, Bot API klienti, xabar tahlili (sof funksiyalar `message.ts` da). `src/conversations`: navbatdagi hodisani xabarga aylantiruvchi worker. `src/queue`: pg-boss, urinishlar, dead-letter. `src/crypto`: shifrlash, sirni solishtirish.
+- `src/telegram`: webhook, ulanishlar, ruxsat ro'yxati, Bot API klienti, xabar tahlili (sof funksiyalar `message.ts` da). `src/conversations`: navbatdagi hodisani xabarga aylantiruvchi va amoCRM'ga yetkazuvchi worker. `src/amocrm`: imzo, Chat API va REST klientlari, payload (sof funksiyalar `signature.ts`, `chat-message.ts` da), kanalni ulash. `src/queue`: pg-boss, urinishlar, dead-letter. `src/crypto`: shifrlash, sirni solishtirish.
 - `test/{unit,integration,helpers}`, `widget/` (amoCRM arxivi), `deploy/` (Caddy), `docs/`.
-- Keyingi bosqichlarda: `src/{amocrm,media,alerts}`.
+- Keyingi bosqichlarda: `src/{media,alerts}`.
 
 ### Identifikatorlar
 
@@ -73,6 +73,7 @@ Papkalar:
 | amoCRM `msgid` | `tg-{account}-{chat}-{message_id}` |
 | Manba `external_id` | `tg-{account}` (Sources API chegarasi 36 belgi, keyin o'zgarmaydi) |
 | amoCRM `sender.id` (mijoz) | `tg-u-{user_id}`, lichkalar bo'ylab umumiy |
+| amoCRM `sender.id` (menejer / kanal boti) | `tg-m-{account}` / `tg-b-{account}` |
 
 Telegram ID'lari 52 bitgacha: bazada `bigint`.
 
@@ -107,6 +108,11 @@ Telegram ID'lari 52 bitgacha: bazada `bigint`.
 13. **Ulanish webhook'ning o'zida, navbatsiz saqlanadi**: keyingi xabar allaqachon yangi `connection_id` bilan kelishi mumkin. Notanish ulanish egasi `getBusinessConnection` orqali so'raladi, chunki lichka ro'yxatga ulanishdan keyin qo'shilsa, Telegram `business_connection` ni qayta yubormaydi. Telegram javob bermasa 500 qaytariladi va yangilanish qayta keladi.
 14. **Tartib.** `setWebhook` da `max_connections: 1`: yangilanishlar ketma-ket keladi.
 15. **CRM'ga olinmaydigan chatlar:** «Saqlangan xabarlar» va Telegram xizmat akkaunti (777000, kirish kodlari shu yerdan keladi).
+
+16. **Yozish va amoCRM'ga yuborish bitta navbat ishida.** Avval bazaga yoziladi, keyin (tranzaksiyadan tashqarida) yuboriladi, shundan so'ng hodisa bajarilgan deb belgilanadi. `messages.status = delivered` va o'zgarmas `msgid` takror yuborishdan himoya qiladi.
+17. **`silent`.** Mijoz xabari doim `false`. Telefondan yozilgani faqat suhbatning birinchi xabarida `false` (yangi so'rov ochilishi uchun), keyin `true`.
+18. **amoCRM xatolari.** 400 → `PermanentError`, darhol `dead_letters`. Qolgan hammasi qayta uriniladi. Xato matniga javobning faqat `error`, `title`, `detail` maydonlari olinadi.
+19. **`AMO_MODE=mock`** da xabarlar `delivered` bo'ladi va keyin `live` ga o'tilganda amoCRM'ga yuborilmaydi.
 
 ## Tashqi integratsiyalar
 
@@ -161,7 +167,7 @@ Telegram ID'lari 52 bitgacha: bazada `bigint`.
 ## Testlar
 
 - Unit: imzo, idempotentlik, loop himoyasi, xabar yo'nalishi, 24 soat xatosi.
-- Imzo testi uchun etalon: «Пример по шагам» sahifasidagi 7 ta tayyor so'rov (formula ularning hammasiga mos chiqdi, 2026-12-25).
+- Imzo testi uchun etalon: «Пример по шагам» sahifasidagi 7 ta tayyor so'rov (`test/fixtures/amocrm-signatures.json`, undagi sir hujjatdagi ochiq namuna).
 - Integratsion: haqiqiy PostgreSQL, ikkala API uchun lokal mock server.
 
 ## Buyruqlar
@@ -195,6 +201,12 @@ docker compose exec app node dist/cli/account.js list
 docker compose exec app node dist/cli/webhook.js set
 ```
 
+Kanalni ulash (`AMO_MODE=live`; integratsiya har qayta o'rnatilganda takrorlanadi, aks holda xabarlar yuborilmaydi):
+
+```bash
+docker compose exec app node dist/cli/amo.js connect
+```
+
 Lichkaning Telegram ID'si noma'lum bo'lsa: bot ulansin, rad etilgan ID ilova logida chiqadi (`Ruxsat etilmagan lichka`). Ruxsat berilgach 1 daqiqagacha kuchga kiradi.
 
 Vidjet arxivi (`widget/widget.zip`): `npm run widget:build`.
@@ -204,6 +216,7 @@ Vidjet arxivi (`widget/widget.zip`): `npm run widget:build`.
 - Kysely 0.29 da `Migrator` va `Migration` `kysely/migration` dan import qilinadi.
 - Caddy tashqariga faqat `/health`, `/webhooks/*`, `/media/*` ni ochadi. Yangi ochiq yo'l qo'shilsa, `deploy/Caddyfile` ham yangilanadi.
 - Caddy 502 xatosini so'rov sarlavhalari bilan logga yozadi (webhook siri shu yerda chiqib ketgan edi). `deploy/Caddyfile` dagi log filtri olib tashlanmasin.
+- Rasm, ovoz va fayllar hozircha amoCRM'ga `[rasm] izoh` matni bo'lib boradi. O'zi 5-bosqichda yuboriladi.
 - Muddati o'tgan ma'lumotni tozalash (12-qaror) hali yozilmagan, 6-bosqichda.
 - Status hujjati jadvalida `error_сode` dagi «с» kirillcha. Kodda lotincha `error_code` (namunadagidek).
 - «Пример по шагам» status uchun eski `delivery_status` maydonini ko'rsatadi. To'g'risi `status_code` (2025-09-12 dan).
@@ -216,7 +229,7 @@ Vidjet arxivi (`widget/widget.zip`): `npm run widget:build`.
 
 - [ ] Chiquvchi birinchi xabar (`silent: false`) неразобранное yaratadimi.
 - [ ] `ref_id` bilan yuborilgan xabarga hook qaytadimi.
-- [ ] Takroriy `msgid` ga qanday javob kodi keladi.
+- [ ] Takroriy `msgid` ga qanday javob kodi keladi. 400 bo'lsa, timeout'dan keyingi qayta urinish yetib borgan xabarni xato deb belgilaydi: `amo-error.ts` da ajratish kerak.
 - [ ] Bir xil `sender.id` ikki manbada bitta kontaktga birlashadimi.
 - [ ] amoCRM `media` havolasini qachon yuklab oladi (havola muddati shunga bog'liq).
 - [ ] So'rov qabul qilinganda (`accept`, `user_id`) mas'ul kim bo'ladi.

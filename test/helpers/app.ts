@@ -1,8 +1,9 @@
-import { createServer, type Server } from 'node:http';
+import { createServer, type IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import type { Kysely } from 'kysely';
+import { AMO_CHAT, type AmoChat, MockAmoChat } from '../../src/amocrm/chat-api.js';
 import { AppModule } from '../../src/app.module.js';
 import { setupApp } from '../../src/app.setup.js';
 import { loadConfig } from '../../src/config/config.js';
@@ -43,12 +44,14 @@ export async function newDatabase(
 export async function startApp(
   cleanup: Cleanup,
   databaseUrl: string,
-  telegramHost = 'http://127.0.0.1:1',
+  { telegramHost = 'http://127.0.0.1:1', amo = new MockAmoChat() as AmoChat } = {},
 ): Promise<string> {
   const config = loadConfig({ ...validEnv(), LOG_LEVEL: 'error', DATABASE_URL: databaseUrl });
   const moduleRef = await Test.createTestingModule({ imports: [AppModule.register(config)] })
     .overrideProvider(TelegramApi)
     .useValue(new TelegramApi(config.TELEGRAM_BOT_TOKEN, telegramHost))
+    .overrideProvider(AMO_CHAT)
+    .useValue(amo)
     .compile();
   const app = moduleRef.createNestApplication<NestExpressApplication>({ logger: false });
   setupApp(app);
@@ -57,28 +60,43 @@ export async function startApp(
   return `http://127.0.0.1:${(app.getHttpServer().address() as AddressInfo).port}`;
 }
 
-/** Bot API o'rnidagi server: javobni test belgilaydi, so'rovlar yozib boriladi. */
-export async function startTelegramMock(cleanup: Cleanup) {
-  const mock = {
-    url: '',
-    calls: [] as Array<{ method: string; params: Record<string, unknown> }>,
-    reply: (_params: Record<string, unknown>): { status: number; body: unknown } => ({
-      status: 500,
-      body: { ok: false, error_code: 500, description: 'Internal Server Error' },
-    }),
-  };
-  const server: Server = createServer((request, response) => {
+interface Reply {
+  status: number;
+  body: unknown;
+}
+
+/** Tashqi API o'rnidagi lokal server. */
+export async function startServer(
+  cleanup: Cleanup,
+  handle: (request: IncomingMessage, body: string) => Reply,
+): Promise<string> {
+  const server = createServer((request, response) => {
     const chunks: Buffer[] = [];
     request.on('data', (chunk: Buffer) => chunks.push(chunk));
     request.on('end', () => {
-      const params = JSON.parse(Buffer.concat(chunks).toString()) as Record<string, unknown>;
-      mock.calls.push({ method: request.url?.split('/').at(-1) ?? '', params });
-      const { status, body } = mock.reply(params);
+      const { status, body } = handle(request, Buffer.concat(chunks).toString());
       response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
     });
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   cleanup.add(() => new Promise((resolve) => server.close(resolve)));
-  mock.url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+}
+
+/** Bot API: javobni test belgilaydi, so'rovlar yozib boriladi. */
+export async function startTelegramMock(cleanup: Cleanup) {
+  const mock = {
+    url: '',
+    calls: [] as Array<{ method: string; params: Record<string, unknown> }>,
+    reply: (_params: Record<string, unknown>): Reply => ({
+      status: 500,
+      body: { ok: false, error_code: 500, description: 'Internal Server Error' },
+    }),
+  };
+  mock.url = await startServer(cleanup, (request, body) => {
+    const params = JSON.parse(body) as Record<string, unknown>;
+    mock.calls.push({ method: request.url?.split('/').at(-1) ?? '', params });
+    return mock.reply(params);
+  });
   return mock;
 }
