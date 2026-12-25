@@ -1,4 +1,4 @@
-import type { ColumnType, Generated, Insertable, Selectable } from 'kysely';
+import type { ColumnType, Generated, Insertable, JSONColumnType, Selectable } from 'kysely';
 
 type Timestamp = ColumnType<Date, Date | string, Date | string>;
 type CreatedAt = ColumnType<Date, Date | string | undefined, never>;
@@ -21,6 +21,7 @@ export interface TenantsTable {
   amo_subdomain: string;
   amojo_id: string | null;
   amo_scope_id: string | null;
+  history_from: ColumnType<Date | null, Date | string | undefined, Date | string>;
   created_at: CreatedAt;
   updated_at: UpdatedAt;
 }
@@ -101,6 +102,8 @@ export interface DeadLettersTable {
   message_id: number | null;
   reason: string;
   attempts: number;
+  job: JSONColumnType<object> | null;
+  job_key: string | null;
   created_at: CreatedAt;
   requeued_at: Timestamp | null;
 }

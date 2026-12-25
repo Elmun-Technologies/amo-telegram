@@ -40,11 +40,34 @@ services:
 
   app:
     <<: *app
-    environment: *app-env
+    environment:
+      <<: *app-env
+      BACKUP_DIR: /backups
     restart: unless-stopped
     init: true
+    volumes:
+      # Faqat oxirgi backup vaqtini ko'rish uchun: fayllarning o'zini o'qishga huquqi yo'q.
+      - ./backups:/backups:ro
     depends_on:
       migrate: { condition: service_completed_successfully }
+
+  # Kunlik backup ./backups papkasiga. Boshqa mashinaga nusxalash: README.
+  backup:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      PGHOST: db
+      PGUSER: amo
+      PGDATABASE: amo
+      PGPASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD kerak}
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-14}
+    command: ["sh", "/backup.sh"]
+    volumes:
+      - ./deploy/backup.sh:/backup.sh:ro
+      - ./backups:/backups
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    logging: *logging
 
   # Tashqariga faqat Caddy ochiq: baza va ilova portlari chiqarilmagan.
   caddy:

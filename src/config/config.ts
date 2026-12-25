@@ -27,6 +27,8 @@ const baseSchema = z.object({
   // Telegram faqat shu belgilarni qabul qiladi, 256 tagacha.
   TELEGRAM_WEBHOOK_SECRET: secret.regex(/^[\w-]{1,256}$/, 'faqat A-Z a-z 0-9 _ -, 256 tagacha'),
   ALERT_CHAT_ID: z.coerce.number().int(),
+  /** Compose beradi: oxirgi backup vaqti shu papkadan tekshiriladi. */
+  BACKUP_DIR: z.string().optional(),
 });
 
 const amoLiveSchema = z.object({

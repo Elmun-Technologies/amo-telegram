@@ -14,8 +14,9 @@ export class PeriodicTask {
     return this.stopping;
   }
 
-  start(): void {
-    this.running = this.run();
+  start(delayMs = 0): void {
+    if (delayMs > 0) this.timer = setTimeout(() => this.start(), delayMs);
+    else this.running = this.run();
   }
 
   /** Bajarilayotgan vazifa tugashini kutadi. */
@@ -31,6 +32,6 @@ export class PeriodicTask {
     } catch (error) {
       this.onError(error);
     }
-    if (!this.stopping) this.timer = setTimeout(() => this.start(), this.intervalMs);
+    if (!this.stopping) this.start(this.intervalMs);
   }
 }

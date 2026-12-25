@@ -13,12 +13,17 @@ export interface Account {
 
 const REJECTED_TTL_MS = 60_000;
 const REJECTED_MAX = 1_000;
+/** Begona lichkalar ogohlantirish chatini to'ldirib yubormasin. */
+const REPORTED_MAX = 20;
+const REPORTED_TTL_MS = 24 * 60 * 60_000;
 
 @Injectable()
 export class ConnectionService {
   private readonly logger = new Logger(ConnectionService.name);
   /** Begona ulanishning har xabarida Telegram'ga so'rov yubormaslik uchun. */
   private readonly rejectedUntil = new Map<string, number>();
+  /** Telegram ID → oxirgi rad etilgan vaqt. */
+  private readonly rejectedUsers = new Map<number, number>();
 
   constructor(
     @Inject(DATABASE) private readonly db: Kysely<Database>,
@@ -92,7 +97,18 @@ export class ConnectionService {
     this.report(account, connection);
   }
 
+  /** Oxirgi bir kunda rad etilgan lichkalar egalari. */
+  recentlyRejected(): number[] {
+    for (const [id, at] of this.rejectedUsers) {
+      if (Date.now() - at > REPORTED_TTL_MS) this.rejectedUsers.delete(id);
+    }
+    return [...this.rejectedUsers.keys()];
+  }
+
   reportRejected(telegramUserId: number): void {
+    if (this.rejectedUsers.size < REPORTED_MAX || this.rejectedUsers.has(telegramUserId)) {
+      this.rejectedUsers.set(telegramUserId, Date.now());
+    }
     this.logger.warn(`Ruxsat etilmagan lichka rad etildi: telegram_user_id=${telegramUserId}`);
   }
 

@@ -49,20 +49,21 @@ export class HistoryRecoveryService implements OnApplicationBootstrap, BeforeApp
     const conversations = await this.db
       .selectFrom('conversations as c')
       .innerJoin('tenants as t', 't.id', 'c.tenant_id')
-      .select(['c.id', 'c.tenant_id', 'c.amo_chat_id', 'c.created_at', 't.amo_scope_id'])
+      .select(['c.id', 'c.tenant_id', 'c.amo_chat_id', 't.amo_scope_id'])
+      // Suhbatdan yoki backup tiklanishidan oldingi xabarlar yo'qolgan hisoblanmaydi.
+      .select(sql<Date>`greatest(c.created_at, t.history_from)`.as('since'))
       .where('c.amo_chat_id', 'is not', null)
       .where('c.updated_at', '>', ACTIVE_SINCE)
       .orderBy('c.updated_at', 'desc')
       .execute();
 
     let errors = 0;
-    for (const { id, tenant_id, amo_chat_id, created_at, amo_scope_id } of conversations) {
+    for (const { id, tenant_id, amo_chat_id, since, amo_scope_id } of conversations) {
       if (this.task.stopped) return;
       try {
         const history = await this.amo.getHistory(amo_scope_id, amo_chat_id!);
-        // Bazamizdagi suhbatdan oldingi xabarlar bizga tegishli emas.
         const replies = history.filter(
-          (item) => isReply(item) && item.timestamp * 1000 >= created_at.getTime(),
+          (item) => isReply(item) && item.timestamp * 1000 >= since.getTime(),
         );
         const missed = await this.missing(replies);
         for (const { timestamp, message } of missed) {

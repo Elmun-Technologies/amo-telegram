@@ -468,4 +468,24 @@ describe("yo'qolgan hook", () => {
     const errors = amo.statuses.map((s) => s.body['error']).filter(Boolean);
     expect(errors).toEqual([expect.stringContaining('kechikib')]);
   });
+
+  it('backup tiklangach, undan oldingi javoblar mijozga qayta yuborilmaydi', async () => {
+    const { client, amoChatId, reply } = await conversation();
+    await postHook(reply({ text: 'Bog\'lash' }));
+    await waitStatuses(1);
+    await sql`
+      UPDATE conversations SET created_at = now() - interval '1 day' WHERE chat_id = ${client}
+    `.execute(db);
+    const item = (text: string, secondsAgo: number) => ({
+      timestamp: nowSeconds() - secondsAgo,
+      sender: { id: randomUUID() },
+      message: { id: randomUUID(), type: 'text', text },
+    });
+    amo.history.set(amoChatId, [item('Tiklashdan keyin', 5), item('Allaqachon yetgan', 60)]);
+    await sql`UPDATE tenants SET history_from = now() - interval '30 seconds'`.execute(db);
+    await start();
+    await waitStatuses(2);
+    expect(sentTexts()).toEqual(["Bog'lash", 'Tiklashdan keyin']);
+    await sql`UPDATE tenants SET history_from = NULL`.execute(db);
+  });
 });

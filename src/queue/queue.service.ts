@@ -5,7 +5,7 @@ import {
   Logger,
   type OnModuleInit,
 } from '@nestjs/common';
-import type { Kysely, Transaction } from 'kysely';
+import { type Kysely, sql, type Transaction } from 'kysely';
 import { fromKysely, type JobWithMetadata, PgBoss } from 'pg-boss';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DATABASE } from '../database/database.js';
@@ -133,6 +133,15 @@ export class QueueService implements OnModuleInit, BeforeApplicationShutdown {
     return QUEUE_NAMES.every((name) => alive.some((worker) => worker.name === name));
   }
 
+  /** 10 daqiqadan beri bajarilmagan ishlar. */
+  async countLate(): Promise<number> {
+    const { rows } = await sql<{ count: number }>`
+      SELECT count(*) AS count FROM pgboss.job
+      WHERE state IN ('created', 'retry', 'active') AND created_on < now() - interval '10 minutes'
+    `.execute(this.db);
+    return rows[0]?.count ?? 0;
+  }
+
   private async runJob<Q extends QueueName>(
     queue: Q,
     job: JobWithMetadata<QueueJobs[Q]>,
@@ -175,6 +184,8 @@ export class QueueService implements OnModuleInit, BeforeApplicationShutdown {
           message_id: null,
           reason,
           attempts: Math.min(job.retryCount + 1, MAX_ATTEMPTS),
+          job: JSON.stringify(job.data),
+          job_key: job.singletonKey,
           requeued_at: null,
         })
         .execute();
