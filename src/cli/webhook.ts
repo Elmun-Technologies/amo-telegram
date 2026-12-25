@@ -1,6 +1,6 @@
 import { loadConfig } from '../config/config.js';
 import { ALLOWED_UPDATES } from '../telegram/telegram.schema.js';
-import { TelegramApi } from '../telegram/telegram-api.js';
+import { TelegramApi, webhookUrl } from '../telegram/telegram-api.js';
 import { run, UsageError } from './run.js';
 
 run(async () => {
@@ -15,7 +15,7 @@ run(async () => {
       throw new UsageError("Botda Secretary Mode o'chiq. @BotFather → Bot Settings orqali yoqing.");
     }
     await api.setWebhook({
-      url: `${config.PUBLIC_BASE_URL}/webhooks/telegram`,
+      url: webhookUrl(config.PUBLIC_BASE_URL),
       secret_token: config.TELEGRAM_WEBHOOK_SECRET,
       allowed_updates: ALLOWED_UPDATES,
       // Yangilanishlar ketma-ket keladi, suhbat tartibi buzilmaydi.

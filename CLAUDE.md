@@ -7,7 +7,7 @@ Loyihaning yagona bilim manbai. Arxitektura qarori o'zgarsa, shu fayl ham o'sha 
 Telegram shaxsiy yozishmalarini (lichka) Business bot orqali amoCRM bilan ikki tomonlama bog'lash. Menejer Telegram'ga kirmay, amoCRM'dan javob beradi. Telefondan yozilgan xabarlar ham amoCRM'ga tushadi.
 
 - Birinchi foydalanuvchi: `gulfflavouruz.amocrm.ru`, 2–3 ta lichka.
-- **Holat:** 5-bosqich (media, bir nechta lichka, menejerga bog'lash) tugadi. Hammasi faqat mock server bilan sinalgan. Keyingisi: 6-bosqich, ogohlantirish, tozalash, backup, deploy, README.
+- **Holat:** 6 bosqichning kodi tugadi. Hammasi faqat mock server bilan sinalgan. Keyingisi: amoCRM kanali kelgach, haqiqiy muhitda `README.md` dagi qo'lda tekshirish ro'yxati.
 
 ## Qilinmaydi
 
@@ -62,7 +62,7 @@ Papkalar:
 - `src/config`: env validatsiyasi (`loadConfig`). `src/database`: sxema tiplari, migratsiyalar. `src/health`, `src/logging`, `src/cli`.
 - `src/telegram`: webhook, ulanishlar, ruxsat ro'yxati, Bot API klienti, xabar tahlili (sof funksiyalar `message.ts`, `send-failure.ts` da). `src/conversations`: worker'lar: Telegram → amoCRM (`telegram-event.processor`, `amo-delivery.service`), amoCRM → Telegram (`amo-reply.processor`), status va chat ID (`amo-sync.processor`), yo'qolgan hook'larni tiklash (`history-recovery.service`), so'rovni menejerga biriktirish (`request-assignment.service`). `src/amocrm`: webhook, imzo, Chat API va REST klientlari, payload (sof funksiyalar `signature.ts`, `chat-message.ts` da), kanalni ulash (`connect-channel`), lichkani manba va menejerga bog'lash (`bind-account`). `src/media`: imzoli havola, Telegram faylini uzatish, amoCRM faylini yuklash. `src/scheduling`: davriy vazifa. `src/queue`: pg-boss, urinishlar, dead-letter. `src/crypto`: shifrlash, sirni solishtirish.
 - `test/{unit,integration,helpers}`, `widget/` (amoCRM arxivi), `deploy/` (Caddy), `docs/`.
-- Keyingi bosqichda: `src/alerts`.
+- `src/alerts`: har daqiqadagi tekshiruv (`monitor.service`), shartlar sof funksiyalarda (`checks.ts`), takrorni tashlash (`problem-tracker.ts`). `src/privacy`: saqlash muddati, mijoz ma'lumotini topish va o'chirish. `deploy/`: Caddy, `backup.sh`, `restore.sh`. O'rnatish va ekspluatatsiya: `README.md`.
 
 ### Identifikatorlar
 
@@ -79,13 +79,13 @@ Telegram ID'lari 52 bitgacha: bazada `bigint`.
 
 ### Ma'lumotlar modeli
 
-- `tenants`: amoCRM subdomeni, `amojo_id`, `scope_id`.
+- `tenants`: amoCRM subdomeni, `amojo_id`, `scope_id`, `history_from` (backup tiklangan vaqt).
 - `telegram_accounts`: Telegram user ID, ruxsat, menejer (`amo_user_id`, `amojo_user_id`), manba. **Ruxsat ro'yxati shu jadval**, CLI orqali to'ldiriladi.
 - `business_connections`: `connection_id`, `is_enabled`, huquqlar, sana. Bitta akkauntda bir nechta tarixiy yozuv, faoli bitta.
 - `conversations`: kalit, amoCRM chat ID, `last_incoming_at`.
 - `messages`: yo'nalish, manba, ikkala tomondagi ID, tur, status, xato, `deleted_at`. Unikal: `(conversation_id, telegram_message_id)` va `(tenant_id, amo_message_id)`.
 - `inbound_events`: xom webhook'lar. Unikal: Telegram `update_id`, amoCRM `message.id`.
-- `dead_letters`: urinishlari tugagan ishlar, sababi, qayta yuborilgan vaqti.
+- `dead_letters`: urinishlari tugagan ishlar, sababi, ishning o'zi va navbat kaliti, qayta yuborilgan vaqti.
 
 `*_enc` ustunlar shifrlangan. Mijoz ismi va telefoni alohida ustunda saqlanmaydi. `bigint` kodda `number` bo'lib o'qiladi, xavfsiz chegaradan oshsa xato beradi.
 
@@ -102,8 +102,8 @@ Telegram ID'lari 52 bitgacha: bazada `bigint`.
 9. **amoCRM REST uchun uzoq muddatli token** (xususiy integratsiya, 1 kundan 5 yilgacha). Refresh mantiqi kerak emas, muddati tugashidan oldin ogohlantirish kerak.
 10. **Begona ulanish.** Bot API'da ulanishni bot tomonidan uzish metodi yo'q. Rad etish = xabarlar saqlanmaydi va uzatilmaydi, egasiga ogohlantirish ketadi.
 
-11. **Saqlashda shifrlash** (Telegram ToS 4.4 talabi). Xabar matni va xom payload bazada AES-256-GCM bilan shifrlanadi, kalit bazadan alohida, `.env` da. Backup ham shifrlangan holda chiqadi.
-12. **Saqlash muddati** (ToS 4.2). Xom webhook va xabar matni muddat tugagach tozalanadi, ID va statuslar qoladi. Taklif: 30 kun. So'rov bo'yicha bitta mijoz ma'lumotini o'chirish CLI buyrug'i bo'ladi.
+11. **Saqlashda shifrlash** (Telegram ToS 4.4 talabi). Xabar matni va xom payload bazada AES-256-GCM bilan shifrlanadi, kalit bazadan alohida, `.env` da. Shuning uchun backup ichida ham matn shifrlangan. Telegram ID va lichka nomlari ochiq turadi.
+12. **Saqlash muddati** (ToS 4.2). Xom webhook va xabar matni muddat tugagach tozalanadi, ID va statuslar qoladi. 30 kun (`DATA_RETENTION_DAYS`), har soatda. Bitta mijozni o'chirish: `client delete`. Webhook yozuvining ID'si qoladi: u takrordan himoya qiladi.
 
 13. **Ulanish webhook'ning o'zida, navbatsiz saqlanadi**: keyingi xabar allaqachon yangi `connection_id` bilan kelishi mumkin. Notanish ulanish egasi `getBusinessConnection` orqali so'raladi, chunki lichka ro'yxatga ulanishdan keyin qo'shilsa, Telegram `business_connection` ni qayta yubormaydi. Telegram javob bermasa 500 qaytariladi va yangilanish qayta keladi.
 14. **Tartib.** `setWebhook` da `max_connections: 1`: yangilanishlar ketma-ket keladi.
@@ -118,6 +118,9 @@ Telegram ID'lari 52 bitgacha: bazada `bigint`.
 22. **Yangi so'rov lichka menejeriga biriktiriladi.** Har daqiqada «Неразобранное» dagi chatlar o'qiladi, `origin.chat_id` bizning suhbatga mos kelsa, `amo_user_id` nomidan qabul qilinadi. Hook'ga emas, davriy tekshiruvga tayanadi: sdelka yopilgach qayta ochilgan so'rov ham topiladi. Birinchi xabardan keyin 1–2 daqiqa ketadi (chat ID 60 soniyadan keyin olinadi). Menejersiz lichkaning so'rovlariga tegilmaydi.
 23. **Fayl uzatish.** Yuklab olish xatosi qayta uriniladi (mijozga hali hech narsa ketmagan), yuborish xatosi 6-qarorga bo'ysunadi. Telegram rasmni qabul qilmasa (o'lchami, >10 MB), hujjat bo'lib ketadi. Telegram'dagi 20 MB dan katta fayl o'rniga `[video: nomi, Telegram'da ko'ring]` boradi. Tahrirda fayl doim qayta yuboriladi: almashtirilganini bilib bo'lmaydi.
 24. **Manba** (`source.external_id`) faqat `amo bind` bajarilgan lichkaga qo'shiladi.
+25. **Ogohlantirish holatga qaraydi, hodisaga emas:** har daqiqada hamma shart qayta hisoblanadi. Yangi muammo, tuzalgani, 24 soatlik eslatma va soni oshgani (30 daqiqada bir) yuboriladi. Bajarilmagan tekshiruv «tuzaldi» deb hisoblanmaydi. Holat xotirada: qayta ishga tushsa, ochiq muammolar yana bir marta yoziladi.
+26. **Menejer javobi dead-letter'dan qaytarilmaydi:** unga xato ko'rsatilgan, u qayta yozgan bo'lishi mumkin.
+27. **Backup'ga navbat (`pgboss`) olinmaydi**, tiklashda `tenants.history_from` yangilanadi. Aks holda eski ish yoki amoCRM tarixi solishtirilishi mijozga allaqachon yetgan javobni qayta yuborardi. Shuning uchun faqat `deploy/restore.sh` bilan tiklanadi.
 
 ## Tashqi integratsiyalar
 
@@ -151,10 +154,10 @@ Telegram ID'lari 52 bitgacha: bazada `bigint`.
 ## Env (faqat nomlar, qiymatlar `.env` da)
 
 `NODE_ENV`, `PORT`, `LOG_LEVEL`, `DOMAIN`, `POSTGRES_PASSWORD`,
-`DATABASE_URL`, `PUBLIC_BASE_URL` (Compose ikkalasini o'zi yig'adi),
+`DATABASE_URL`, `PUBLIC_BASE_URL`, `BACKUP_DIR` (Compose o'zi beradi),
 `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`,
 `AMO_MODE` (`mock` yoki `live`; `live` da qolgan `AMO_*` lar majburiy), `AMO_SUBDOMAIN`, `AMO_ACCESS_TOKEN`, `AMO_CHANNEL_ID`, `AMO_CHANNEL_SECRET`, `AMO_CHANNEL_CODE`, `AMO_CHANNEL_BOT_ID`,
-`DATA_ENCRYPTION_KEY`, `DATA_RETENTION_DAYS`, `MEDIA_URL_SECRET`, `ALERT_CHAT_ID`
+`DATA_ENCRYPTION_KEY`, `DATA_RETENTION_DAYS`, `BACKUP_KEEP_DAYS`, `MEDIA_URL_SECRET`, `ALERT_CHAT_ID`
 
 ## Xavfsizlik qoidalari
 
@@ -221,7 +224,9 @@ docker compose exec app node dist/cli/amo.js users
 docker compose exec app node dist/cli/amo.js bind --telegram-id ID --user AMO_USER_ID
 ```
 
-Lichkaning Telegram ID'si noma'lum bo'lsa: bot ulansin, rad etilgan ID ilova logida chiqadi (`Ruxsat etilmagan lichka`). Ruxsat berilgach 1 daqiqagacha kuchga kiradi.
+Qolgan buyruqlar (`dead-letters`, `client`, `alert test`, backup va tiklash): `README.md`.
+
+Lichkaning Telegram ID'si noma'lum bo'lsa: bot ulansin, rad etilgan ID ogohlantirish chatiga va logga chiqadi. Ruxsat berilgach 1 daqiqagacha kuchga kiradi.
 
 Vidjet arxivi (`widget/widget.zip`): `npm run widget:build`.
 
@@ -232,7 +237,8 @@ Vidjet arxivi (`widget/widget.zip`): `npm run widget:build`.
 - Caddy 502 xatosini so'rov sarlavhalari bilan logga yozadi (webhook siri shu yerda chiqib ketgan edi). `deploy/Caddyfile` dagi log filtri olib tashlanmasin.
 - Stiker, lokatsiya, kontakt va so'rovnoma amoCRM'ga matn bo'lib boradi (`[stiker 😀]`).
 - Bir vaqtda 4 tagacha javob ishlanadi: eng yomon holatda (4 ta 50 MB fayl) ilova xotirasi ~450 MB ga oshadi, o'lchangan. Server 2 GB RAM bilan bo'lsin.
-- Muddati o'tgan ma'lumotni tozalash (12-qaror) hali yozilmagan, 6-bosqichda.
+- amoCRM 15 daqiqadan uzoq ishlamasa, mijoz xabarlari `dead_letters` ga tushadi va `dead-letters retry --all` qo'lda bajariladi.
+- Hujjatga ko'ra, texnik bo'lmagan akkauntga xususiy integratsiya ulash amoCRM texnik yordamidan qaytarib bo'lmaydigan voz kechishni talab qiladi.
 - Fayl izohi 1024 belgidan uzun bo'lsa, xabar yuborilmaydi va menejerga xato ko'rsatiladi. Tugmalar matnga qator bo'lib qo'shiladi, iqtibos (`reply_to`) e'tiborsiz qoladi.
 - «Написать первым» (suhbatsiz xabar) xato qaytaradi: Telegram telefon raqami bo'yicha yozishga ruxsat bermaydi.
 - Status hujjati jadvalida `error_сode` dagi «с» kirillcha. Kodda lotincha `error_code` (namunadagidek).

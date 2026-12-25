@@ -6,6 +6,8 @@ const REQUEST_TIMEOUT_MS = 10_000;
 const FILE_TIMEOUT_MS = 60_000;
 const MAX_PHOTO_BYTES = 10 * 1024 * 1024;
 
+export const webhookUrl = (baseUrl: string): string => `${baseUrl}/webhooks/telegram`;
+
 const responseSchema = z.discriminatedUnion('ok', [
   z.object({ ok: z.literal(true), result: z.unknown() }),
   z.object({
@@ -82,6 +84,11 @@ export class TelegramApi {
       business_connection_id: connectionId,
     });
     return businessConnectionSchema.parse(result);
+  }
+
+  /** Botning o'z nomidan (ogohlantirish chati uchun). */
+  async sendMessage(chatId: number, text: string): Promise<void> {
+    await this.call('sendMessage', { chat_id: chatId, text });
   }
 
   /** Lichka egasi nomidan yuboradi. @returns yuborilgan xabar ID'si */
